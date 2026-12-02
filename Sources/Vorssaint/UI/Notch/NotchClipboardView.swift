@@ -69,7 +69,7 @@ struct NotchClipboardView: View {
                     .strokeBorder(.white.opacity(searching ? 0.34 : 0), lineWidth: 1)
                     .allowsHitTesting(false)
             }
-            .animation(.easeOut(duration: 0.15), value: searching)
+            .animation(VorssaintMotion.spring(VorssaintMotion.switchSpring, reduced: reduceMotion), value: searching)
             .background {
                 if !preview {
                     ClipboardSearchKeyMonitor(active: searching) { handleSearchKey($0) }
@@ -107,7 +107,7 @@ struct NotchClipboardView: View {
                     .scrollIndicators(.automatic)
                     .onChange(of: highlightedID) { _, id in
                         guard let id else { return }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo(id) }
+                        withAnimation(VorssaintMotion.spring(VorssaintMotion.scrollSpring, reduced: reduceMotion)) { proxy.scrollTo(id) }
                     }
                 }
             }

@@ -567,15 +567,12 @@ final class NotchService: ObservableObject {
 
     func togglePillWidth(_ activity: NotchCompactActivity) {
         guard activity != compactActivity, visiblePillActivities.contains(activity) else { return }
-        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil
-            : .spring(response: NotchActivityDeckPresentation.duration, dampingFraction: 0.9)) {
-            if widenedPillActivities.contains(activity) { widenedPillActivities.remove(activity) }
-            else {
-                widenedPillActivities.insert(activity)
-                // Refuse the wider state if it would push the activity out of
-                // the available menu-bar envelope; the compact choice remains.
-                if !visiblePillActivities.contains(activity) { widenedPillActivities.remove(activity) }
-            }
+        if widenedPillActivities.contains(activity) { widenedPillActivities.remove(activity) }
+        else {
+            widenedPillActivities.insert(activity)
+            // Refuse the wider state if it would push the activity out of
+            // the available menu-bar envelope; the compact choice remains.
+            if !visiblePillActivities.contains(activity) { widenedPillActivities.remove(activity) }
         }
         refreshPresentation()
     }
@@ -583,12 +580,9 @@ final class NotchService: ObservableObject {
     func movePillActivity(_ activity: NotchCompactActivity, to side: NotchPillSide) {
         guard activity != compactActivity, visiblePillActivities.contains(activity) else { return }
         let previous = pillActivitySides[activity]
-        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil
-            : .spring(response: NotchActivityDeckPresentation.duration, dampingFraction: 0.9)) {
-            pillActivitySides[activity] = side
-            // An overfull side would clip the very control that moved it.
-            if !visiblePillActivities.contains(activity) { pillActivitySides[activity] = previous }
-        }
+        pillActivitySides[activity] = side
+        // An overfull side would clip the very control that moved it.
+        if !visiblePillActivities.contains(activity) { pillActivitySides[activity] = previous }
         refreshPresentation()
     }
 
@@ -664,7 +658,7 @@ final class NotchService: ObservableObject {
     /// instead of the whole content fading through the host.
     private func switchCompactSelection(_ change: () -> Void) {
         let animation: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? nil : .smooth(duration: 0.26)
+            ? nil : VorssaintMotion.switchSpring
         withAnimation(animation) {
             objectWillChange.send()
             change()
@@ -1337,6 +1331,13 @@ final class NotchService: ObservableObject {
         return !hasCallActivity && acceptsUserInteraction && (primaryCanShow || hasVisibleFeedbackCopy)
     }
 
+    /// True while the lock screen overlay is presented so Volume, Brightness,
+    /// and Keyboard Backlight keys stay routed to Vorssaint's lock screen HUD
+    /// instead of falling back to macOS's stock OSD over the clock.
+    var acceptsLockScreenLevelFeedback: Bool {
+        running && session.showsLockScreen && NotchLockScreenService.shared.isShowing
+    }
+
     var protectedWindowIDs: Set<CGWindowID> {
         NotchSupport.showsInCaptures() ? [] : islandWindowIDs
     }
@@ -1664,6 +1665,10 @@ final class NotchService: ObservableObject {
         let existingActivity = !automatic && (module == nil || expandedPillActivity != .shortcuts)
             && expanded && usesPillActivityDeck && !appPanel && !sections && metric == nil
             ? expandedPillActivity : nil
+        if takeFocus, panel.isVisible {
+            panel.acceptsKeyFocus = true
+            panel.makeKey()
+        }
         mutatePresentation(transitionContent: changesPresentation ? (expanded ? .replace : .reveal) : .none,
                            animatesPills: activity != nil || expandedPillActivity != nil) {
             expandedPillActivity = activity ?? existingActivity
@@ -1687,7 +1692,7 @@ final class NotchService: ObservableObject {
         inside = windowHost?.containsHover(NSEvent.mouseLocation) == true
         installEventMonitors()
         syncVisibleConsumers()
-        if takeFocus { panel.makeKey() }
+        if takeFocus, !panel.isKeyWindow { panel.makeKey() }
         if feedback, changesPresentation { provideHapticFeedback() }
     }
 
@@ -1719,13 +1724,11 @@ final class NotchService: ObservableObject {
         pinned = false
         hoverWork?.cancel(); hoverWork = nil
         if noticeExpanded { noticeWork?.cancel(); noticeWork = nil }
-        let releasesFocusBeforeMotion = geometry.floats || usesPillActivityDeck || showsDictation
-        if releasesFocusBeforeMotion {
-            // AppKit can cancel layer animations while the panel resigns key.
-            // Release focus before starting the floating pill's closing motion.
-            panel?.acceptsKeyFocus = false
-            panel?.resignKey()
-        }
+        // AppKit cancels active Core Animation layer animations when an NSPanel
+        // resigns key mid-flight. Always release key focus BEFORE installing
+        // the closing spring so shrinking never snaps or jitters on any Mac.
+        panel?.acceptsKeyFocus = false
+        panel?.resignKey()
         mutatePresentation(transitionContent: showsDictation ? .replace : expanded || peeking || noticeExpanded ? .dismiss : .none,
                            animatesPills: usesPillActivityDeck || fullscreenCompact) {
             if noticeExpanded { notice = nil; noticeExpanded = false }
@@ -1739,10 +1742,6 @@ final class NotchService: ObservableObject {
             sectionQuery = ""
             highlightedSection = nil
             sectionRow = 0
-        }
-        if !releasesFocusBeforeMotion {
-            panel?.acceptsKeyFocus = false
-            panel?.resignKey()
         }
         removeEventMonitors()
         syncVisibleConsumers()
@@ -2638,20 +2637,27 @@ final class NotchService: ObservableObject {
                                 focusState: state))
     }
 
+    private func showLevelNotice(_ incoming: NotchNotice) -> Bool {
+        if acceptsLockScreenLevelFeedback, NotchSupport.routes(incoming.event) {
+            return NotchLockScreenService.shared.showLevelFeedback(incoming)
+        }
+        return show(incoming)
+    }
+
     func showBrightness(_ level: Double) -> Bool {
         let text = FeatureStrings.notch(L10n.shared.language)
-        return show(NotchNotice(event: .brightness, title: text.brightness,
-                                detail: "\(BrightnessSupport.wholePercent(level))%",
-                                symbol: "sun.max.fill", level: level))
+        return showLevelNotice(NotchNotice(event: .brightness, title: text.brightness,
+                                           detail: "\(BrightnessSupport.wholePercent(level))%",
+                                           symbol: "sun.max.fill", level: level))
     }
 
     @discardableResult
     func showKeyboardLight(_ level: Double) -> Bool {
         guard level.isFinite, (0...1).contains(level) else { return false }
-        return show(NotchNotice(event: .keyboardLight,
-                                title: FeatureStrings.brightness(L10n.shared.language).keyboardLight,
-                                detail: "\(BrightnessSupport.wholePercent(level))%",
-                                symbol: "keyboard", level: level))
+        return showLevelNotice(NotchNotice(event: .keyboardLight,
+                                           title: FeatureStrings.brightness(L10n.shared.language).keyboardLight,
+                                           detail: "\(BrightnessSupport.wholePercent(level))%",
+                                           symbol: "keyboard", level: level))
     }
 
     /// The microphone switch reports here the way the volume does: its mark
@@ -3947,15 +3953,19 @@ final class NotchService: ObservableObject {
                 captureClose?()
                 clearCapture()
                 tearDownPresentation()
-                // The keys go back to the system while nothing can show them.
-                if AppFeature.mixer.isAvailable { PreciseVolumeRollerService.shared.syncWithPreferences() }
-                if AppFeature.brightness.isAvailable { BrightnessService.shared.syncWithPreferences() }
             }
         }
         // After the island's own teardown or return: what the lock screen
         // starts is not stopped under it, and what the island takes back is
         // not stopped as the lock screen leaves.
         NotchLockScreenService.shared.sync(session)
+        // Sync key taps AFTER the lock screen overlay is shown or hidden so
+        // volume and brightness keys stay routed to Vorssaint's lock screen HUD
+        // while locked and return to the system when sleeping or off-console.
+        if couldPresent != session.canPresent || session.locked != wasLocked {
+            if AppFeature.mixer.isAvailable { PreciseVolumeRollerService.shared.syncWithPreferences() }
+            if AppFeature.brightness.isAvailable { BrightnessService.shared.syncWithPreferences() }
+        }
         // A dark display does not stop an alarm while the same user and Mac
         // remain awake. Privacy changes still apply when presentation is
         // already suspended by the display.
@@ -4616,9 +4626,9 @@ final class NotchService: ObservableObject {
         let value = muted == true ? 0 : min(1, max(0, volume))
         let mixer = AppVolumeMixer.shared
         let symbol = mixer.systemOutputSymbol(muted: value == 0)
-        return show(NotchNotice(event: .volume, title: FeatureStrings.notch(L10n.shared.language).volume,
-                                detail: "\(Int((value * 100).rounded()))%",
-                                symbol: symbol, level: value))
+        return showLevelNotice(NotchNotice(event: .volume, title: FeatureStrings.notch(L10n.shared.language).volume,
+                                           detail: "\(Int((value * 100).rounded()))%",
+                                           symbol: symbol, level: value))
     }
 
     private func startPower() {

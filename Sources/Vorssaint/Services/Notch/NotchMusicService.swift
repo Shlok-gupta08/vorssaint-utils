@@ -33,6 +33,17 @@ final class NotchMusicService: ObservableObject {
     @Published private(set) var queueLoading = false
     @Published private(set) var queueActionPending = false
     @Published private(set) var queueActionFailed = false
+    @Published private(set) var repeatMode: NotchRepeatMode = .off
+    @Published private(set) var supportsRepeat = false
+    @Published private(set) var isLiked: Bool? = nil
+    @Published private(set) var supportsLike = false
+    private var binaryRepeat = false
+    private var trackStateIdentity: NotchMusicIdentity?
+    private var trackStateTask: DispatchWorkItem?
+    private var trackStateGeneration = UUID()
+    private var repeatHoldUntil: TimeInterval = 0
+    private var likeHoldUntil: TimeInterval = 0
+    private var playerObservers: [NSObjectProtocol] = []
     /// A player moved on to another song; see NotchTrackChange. Sent before
     /// the song is published, while every surface still shows the old one.
     let trackChanges = PassthroughSubject<Void, Never>()
@@ -182,7 +193,7 @@ final class NotchMusicService: ObservableObject {
                                            canSendCommandsDirectly: reply?["canSendCommandsDirectly"] as? Bool == true)
             if cachedArtwork != next?.track.artworkData {
                 cachedArtwork = next?.track.artworkData
-                cachedImage = cachedArtwork.flatMap { ImageThumbnailer.thumbnail(data: $0, pointSize: 160, scale: 2) }
+                cachedImage = cachedArtwork.flatMap { ImageThumbnailer.thumbnail(data: $0, pointSize: 340, scale: 2) }
                 cachedTint = cachedImage.flatMap(NotchMusicService.artworkTint(of:))
             }
             let image = cachedImage
@@ -215,6 +226,7 @@ final class NotchMusicService: ObservableObject {
             self.output = output
             self.input = input
             launchedAt = ProcessInfo.processInfo.systemUptime
+            installPlayerStateObservers()
             restoreSource()
         } catch {
             output.fileHandleForReading.readabilityHandler = nil
@@ -297,6 +309,7 @@ final class NotchMusicService: ObservableObject {
         updateAutomation(for: reading.playback)
         NotchLyricsService.shared.playbackChanged(reading.playback)
         updateQueue()
+        syncTrackState(for: reading.playback)
     }
 
     private func connectionEnded() {
@@ -388,6 +401,8 @@ final class NotchMusicService: ObservableObject {
         queueLoading = false
         queueActionPending = false
         queueActionFailed = false
+        removePlayerStateObservers()
+        resetTrackState()
         generation = UUID()
         output?.fileHandleForReading.readabilityHandler = nil
         try? input?.fileHandleForWriting.close()
@@ -458,6 +473,7 @@ final class NotchMusicService: ObservableObject {
         awaitingPlayback = true
         updateAutomation(for: nil)
         NotchLyricsService.shared.playbackChanged(nil)
+        resetTrackState()
     }
 
     func setQueueVisible(_ visible: Bool) {
@@ -732,6 +748,152 @@ final class NotchMusicService: ObservableObject {
         automationAction = nil
         awaitingAutomationValidation = false
         commandPending = false
+    }
+
+    // MARK: - Native Repeat & Like Active Detection + Controls
+
+    func refreshTrackState(allowPrompt: Bool = false) {
+        guard let playback else { resetTrackState(); return }
+        fetchTrackState(for: playback, allowPrompt: allowPrompt)
+    }
+
+    func toggleLike(allowPrompt: Bool = true) {
+        guard let playback, supportsLike else { return }
+        let current = isLiked
+        let optimistic = !(current ?? false)
+        isLiked = optimistic
+        likeHoldUntil = ProcessInfo.processInfo.systemUptime + 2.0
+        let requested = generation
+        let context = playback.commandContext
+        queue.async { [weak self] in
+            let nativeResult = NotchMusicTrackState.toggleLike(for: playback, currentLiked: current, allowPrompt: allowPrompt)
+            DispatchQueue.main.async {
+                guard let self, self.generation == requested else { return }
+                if let nativeResult {
+                    self.isLiked = nativeResult
+                    self.scheduleTrackStateReconcile(for: playback)
+                } else if playback.canSendCommandsDirectly, playback.canLike == true {
+                    _ = self.send(.toggleLike, context: context)
+                    self.scheduleTrackStateReconcile(for: playback)
+                } else {
+                    self.likeHoldUntil = 0
+                    self.isLiked = current
+                }
+            }
+        }
+    }
+
+    func cycleRepeat(allowPrompt: Bool = true) {
+        guard let playback, supportsRepeat else { return }
+        let previous = repeatMode
+        let next = binaryRepeat ? previous.nextBinary : previous.next
+        repeatMode = next
+        repeatHoldUntil = ProcessInfo.processInfo.systemUptime + 2.0
+        let requested = generation
+        let context = playback.commandContext
+        queue.async { [weak self] in
+            let nativeResult = NotchMusicTrackState.setRepeat(for: playback, mode: next, allowPrompt: allowPrompt)
+            DispatchQueue.main.async {
+                guard let self, self.generation == requested else { return }
+                if let nativeResult {
+                    self.repeatMode = nativeResult
+                    self.scheduleTrackStateReconcile(for: playback)
+                } else if playback.canSendCommandsDirectly, playback.canRepeat == true {
+                    _ = self.send(.setRepeat(next.rawValue), context: context)
+                    self.scheduleTrackStateReconcile(for: playback)
+                } else {
+                    self.repeatHoldUntil = 0
+                    self.repeatMode = previous
+                }
+            }
+        }
+    }
+
+    private func installPlayerStateObservers() {
+        guard playerObservers.isEmpty else { return }
+        let center = DistributedNotificationCenter.default()
+        let names = [
+            Notification.Name("com.apple.Music.playerInfo"),
+            Notification.Name("com.spotify.client.PlaybackStateChanged"),
+        ]
+        playerObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self, let playback = self.playback else { return }
+                self.scheduleTrackStateReconcile(for: playback, delay: 0.15)
+            }
+        }
+    }
+
+    private func removePlayerStateObservers() {
+        let center = DistributedNotificationCenter.default()
+        playerObservers.forEach { center.removeObserver($0) }
+        playerObservers = []
+    }
+
+    private func resetTrackState() {
+        trackStateTask?.cancel()
+        trackStateTask = nil
+        trackStateGeneration = UUID()
+        trackStateIdentity = nil
+        repeatHoldUntil = 0
+        likeHoldUntil = 0
+        supportsRepeat = false
+        repeatMode = .off
+        binaryRepeat = false
+        supportsLike = false
+        isLiked = nil
+    }
+
+    private func syncTrackState(for playback: NotchPlayback?) {
+        guard let playback else { resetTrackState(); return }
+        let now = ProcessInfo.processInfo.systemUptime
+        // Immediately reflect MediaRemote capability/state if reported.
+        if playback.canRepeat == true { supportsRepeat = true }
+        if let mrRepeat = playback.repeatMode, now >= repeatHoldUntil { repeatMode = mrRepeat }
+        if playback.canLike == true { supportsLike = true }
+        if let mrLiked = playback.isLiked, now >= likeHoldUntil { isLiked = mrLiked }
+
+        let nextIdentity = NotchMusicIdentity(playback)
+        if nextIdentity != trackStateIdentity {
+            trackStateIdentity = nextIdentity
+            likeHoldUntil = 0
+            fetchTrackState(for: playback)
+        }
+    }
+
+    private func scheduleTrackStateReconcile(for playback: NotchPlayback, delay: TimeInterval = 0.45) {
+        trackStateTask?.cancel()
+        let requested = generation
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == requested,
+                  let current = self.playback,
+                  NotchMusicIdentity(current) == NotchMusicIdentity(playback) else { return }
+            self.fetchTrackState(for: current)
+        }
+        trackStateTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func fetchTrackState(for playback: NotchPlayback, allowPrompt: Bool = false) {
+        let token = UUID()
+        trackStateGeneration = token
+        let requested = generation
+        let expectedIdentity = NotchMusicIdentity(playback)
+        queue.async { [weak self] in
+            let snapshot = NotchMusicTrackState.fetch(for: playback, allowPrompt: allowPrompt)
+            DispatchQueue.main.async {
+                guard let self, self.generation == requested,
+                      self.trackStateGeneration == token,
+                      let current = self.playback,
+                      NotchMusicIdentity(current) == expectedIdentity else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                self.supportsRepeat = snapshot.supportsRepeat
+                self.binaryRepeat = snapshot.binaryRepeat
+                if now >= self.repeatHoldUntil { self.repeatMode = snapshot.repeatMode }
+                self.supportsLike = snapshot.supportsLike
+                if now >= self.likeHoldUntil { self.isLiked = snapshot.isLiked }
+            }
+        }
     }
 
 }

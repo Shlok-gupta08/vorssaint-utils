@@ -299,6 +299,14 @@ enum NotchCalendarSupport {
             fractionalPart: .hide(rounded: .down)).locale(locale))
     }
 
+    private static let eventURLFormatterLock = NSLock()
+    private static let eventURLFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return formatter
+    }()
+
     /// The link Calendar resolves to one appointment. A series shares one
     /// identifier across its occurrences, so the clicked start (UTC, or the
     /// local day for all-day events) picks the right one.
@@ -308,11 +316,11 @@ enum NotchCalendarSupport {
                 .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
         var path = "ical://ekevent/"
         if event.recurring {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = event.allDay ? calendar.timeZone : TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-            path += formatter.string(from: event.start) + "/"
+            eventURLFormatterLock.lock()
+            eventURLFormatter.timeZone = event.allDay ? calendar.timeZone : TimeZone(secondsFromGMT: 0)
+            let stamp = eventURLFormatter.string(from: event.start)
+            eventURLFormatterLock.unlock()
+            path += stamp + "/"
         }
         return URL(string: path + identifier + "?method=show&options=more")
     }

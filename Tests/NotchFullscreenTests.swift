@@ -57,6 +57,7 @@ enum NotchFullscreenTests {
         var showsDictation = false
         var geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1920, height: 1080), safeAreaTop: 32, cameraWidth: 180)
         var running = true, suspended = false, hiddenInFullscreen = false
+        var acceptsLockScreenLevelFeedback = false
         var hoverEmphasized = false
         var panel: Bool? = true
         var windowHost: Host? = Host()

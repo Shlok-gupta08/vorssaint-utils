@@ -56,8 +56,8 @@ struct ShelfView: View {
         .overlay(alignment: .topLeading) {
             topMoveHandle
         }
-        .animation(.easeOut(duration: 0.15), value: isDropTargeted)
-        .animation(.easeOut(duration: 0.18), value: shelf.items)
+        .animation(VorssaintMotion.hoverSpring, value: isDropTargeted)
+        .animation(VorssaintMotion.switchSpring, value: shelf.items)
         .onHover { inside in
             shelf.setPointerInsidePanel(inside)
         }

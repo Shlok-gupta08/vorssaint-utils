@@ -275,6 +275,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/DictationStrings.swift
         Sources/Vorssaint/Services/Dictation/DictationEngine.swift
         Sources/Vorssaint/Services/Dictation/DictationRecorder.swift
+        Sources/Vorssaint/Core/VorssaintMotion.swift
         Sources/Vorssaint/Core/Defaults.swift
         Sources/Vorssaint/Core/NotchStrings.swift
         Sources/Vorssaint/Core/NotchTourStrings.swift
@@ -288,6 +289,8 @@ if (( TEST )); then
         Sources/Vorssaint/Services/QuickTools/CameraPreviewSupport.swift
         Sources/Vorssaint/Core/NotchMusicExtrasStrings.swift
         Sources/Vorssaint/Services/Notch/NotchLyricsSupport.swift
+        Sources/Vorssaint/Services/Notch/NotchMusicTrackState.swift
+        Sources/Vorssaint/Services/Notch/NotchLyricsEngine.swift
         Sources/Vorssaint/Services/Notch/NotchQueueSupport.swift
         Sources/Vorssaint/Core/NotchFilesStrings.swift
         Sources/Vorssaint/Core/NotchWatchStrings.swift

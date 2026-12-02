@@ -142,6 +142,13 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
     func setSeparatesPills(_ enabled: Bool) {
         let changesMode = enabled != targetSeparatesPills
         targetSeparatesPills = enabled
+        // Never rip off the animated silhouette mask mid-close (e.g. entering
+        // fullscreen or switching desktops while the island is closing): doing
+        // so stops Core Animation and freezes the panel until settle().
+        if enabled, isAnimating, !canvas.backdropPresentation.separatesPills,
+           targetSize.height > currentGeometry.stripHeight {
+            return
+        }
         if changesMode && isPresented {
             changesActivityMode = true
             if enabled { canvas.removeActivityHandoffShell() }
@@ -255,18 +262,32 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             if !isAnimating { quickAccessContainer?.motion.setVisible(quickAccessConfiguration != nil, animated: canAnimate) }
             return
         }
-        if canAnimate {
-            canvas.transitionContent(swapsActivityMode ? .replace : revealing || restoringVisibility ? .reveal : transitionContent,
-                                     animatesArrival: animatesContentArrival, revealsHidden: revealing,
-                                     replacementDuration: swapsActivityMode ? 0.32 : 0.18)
+        let sameScreen = geometry.screen == currentGeometry.screen
+        // Contracting from a live-activity pill deck back into the resting
+        // strip (e.g. paused music fading back to idle) has no remaining side
+        // pills, so run the native Core Animation silhouette spring instead of
+        // the deck shortcut.
+        let contractsDeckToResting = swapsActivityMode && !targetSeparatesPills
+            && canvas.backdropPresentation.separatesPills && size.height <= geometry.stripHeight
+        let effectiveTransition: NotchContentTransition = (swapsActivityMode && transitionContent != .depart)
+            ? .replace
+            : (revealing || restoringVisibility) ? .reveal : transitionContent
+        let usesDeckShortcut = sameScreen && canvas.backdropPresentation.separatesPills
+            && !contractsDeckToResting && !revealing && !restoringVisibility && !hideWhenSettled
+        let deferredToNativeMotion = canAnimate && changesFrame && !usesDeckShortcut && (sameScreen || revealing)
+        if !deferredToNativeMotion {
+            if canAnimate {
+                canvas.transitionContent(effectiveTransition,
+                                         animatesArrival: animatesContentArrival, revealsHidden: revealing,
+                                         replacementDuration: swapsActivityMode ? 0.32 : 0.18)
+            } else if animated && changesFrame && (revealing || transitionContent == .reveal) {
+                // Reduce Motion, or a panel that was ordered out, puts the island
+                // at its new size at once. Shown at once, the page reached the
+                // screen in the resting shape, flushed ahead of the resize, or
+                // ahead of the surface drawn beneath it. A fade is not motion.
+                canvas.transitionContent(.reveal, shapeSnaps: true)
+            } else { canvas.restoreContent() }
         }
-        else if animated && changesFrame && (revealing || transitionContent == .reveal) {
-            // Reduce Motion, or a panel that was ordered out, puts the island
-            // at its new size at once. Shown at once, the page reached the
-            // screen in the resting shape, flushed ahead of the resize, or
-            // ahead of the surface drawn beneath it. A fade is not motion.
-            canvas.transitionContent(.reveal, shapeSnaps: true)
-        } else { canvas.restoreContent() }
         guard changesFrame else { configureQuickAccess(); return }
         // An ordered-out panel still has its last expanded shape. Start the
         // reveal at the screen edge, even when reopening at that same size.
@@ -275,15 +296,13 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             ? NotchShape(attached: true, radius: 0, floatingGap: geometry.floatingGap)
                 .path(in: CGRect(x: 0, y: 0, width: previousWidth, height: 0)).cgPath
             : canvas.visiblePath
-        let sameScreen = geometry.screen == currentGeometry.screen
         animationGeneration += 1
         let generation = animationGeneration
         let previousSize = targetSize
         targetSize = size
         currentGeometry = geometry
         resizeCount += 1
-        if canAnimate, sameScreen, canvas.backdropPresentation.separatesPills,
-           !revealing, !restoringVisibility, !hideWhenSettled {
+        if canAnimate, usesDeckShortcut {
             // Independent cards already animate their own stable viewports.
             // A second native path animation/display link only redraws an
             // invisible backdrop and competes with the foreground animation.
@@ -307,17 +326,18 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             canvas.layoutSubtreeIfNeeded()
             // The foreground no longer paints an opaque final-size shell:
             // that covered the native contour on ordinary panel motion.
-            // Only a deck-to-panel handoff needs a temporary shell while
-            // the canvas remains unmasked for the departing side pills.
+            // On deck-to-resting contraction (e.g. paused music fading back),
+            // animate the handoff shell smoothly from previousSize -> size so
+            // the island contracts fluidly instead of jumping to resting width.
             if swapsActivityMode && !targetSeparatesPills {
-                canvas.showActivityHandoffShell()
+                canvas.showActivityHandoffShell(from: size.height <= currentGeometry.stripHeight ? previousSize : nil)
             }
             CATransaction.commit()
             guard generation == animationGeneration else { return }
             quickAccessContainer?.motion.setVisible(quickAccessConfiguration != nil, animated: canAnimate)
             isAnimating = true
             CATransaction.flush()
-            let settling = NotchMotion.settlingTime(from: previousSize, to: size) + 0.06
+            let settling = max(NotchMotion.settlingTime(from: previousSize, to: size), 0.42) + 0.08
             DispatchQueue.main.asyncAfter(deadline: .now() + settling) { [weak self] in
                 guard let self, self.animationGeneration == generation, self.isAnimating else { return }
                 self.settle()
@@ -325,13 +345,47 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             return
         }
         guard canAnimate, sameScreen || revealing, let previousPath else {
+            if deferredToNativeMotion {
+                canvas.transitionContent(effectiveTransition,
+                                         animatesArrival: animatesContentArrival, revealsHidden: revealing,
+                                         replacementDuration: swapsActivityMode ? 0.32 : 0.18)
+            }
             settle()
             return
         }
 
-        let start = revealing ? canvas.surfaceSize(of: previousPath) : canvas.visibleSize ?? canvas.surfaceSize(of: previousPath)
-        // Room for the swing past a larger target, and for everything already reserved.
+        if contractsDeckToResting {
+            canvas.setSeparatesPills(false)
+            canvas.removeActivityHandoffShell()
+        }
+        let start = contractsDeckToResting ? previousSize
+            : revealing ? canvas.surfaceSize(of: previousPath)
+            : canvas.visibleSize ?? canvas.surfaceSize(of: previousPath)
+        // Compute velocity-preserving motion when reversing mid-flight, or exact
+        // standard spring frames when starting from rest.
+        let motion: (sizes: [CGSize], keyTimes: [Double], duration: TimeInterval)
+        let activeChannels: (width: NotchSpringChannel, height: NotchSpringChannel)?
+        if levelMotion {
+            motion = NotchLevelMotion.frames(from: start, to: size)
+            activeChannels = nil
+        } else if !revealing, let channels = canvas.retargetChannels(to: size, fallbackStart: start) {
+            motion = NotchMotion.frames(width: channels.width, height: channels.height)
+            activeChannels = channels
+        } else {
+            motion = NotchMotion.frames(from: start, to: size)
+            var w = NotchSpringChannel(start.width)
+            w.retarget(size.width, at: 0, spring: NotchMotion.spring(from: start.width, to: size.width, width: true))
+            var h = NotchSpringChannel(start.height)
+            h.retarget(size.height, at: 0, spring: NotchMotion.spring(from: start.height, to: size.height, width: false))
+            activeChannels = (w, h)
+        }
+        // Room for the swing past a larger target, including momentum reversals,
+        // and for everything already reserved.
         var envelope = NotchMotion.envelope(from: start, to: size)
+        if let maxWidth = motion.sizes.map(\.width).max(), let maxHeight = motion.sizes.map(\.height).max() {
+            envelope = CGSize(width: max(envelope.width, maxWidth.rounded(.up)),
+                              height: max(envelope.height, maxHeight.rounded(.up)))
+        }
         if !revealing {
             envelope = CGSize(width: max(envelope.width, canvas.bounds.width), height: max(envelope.height, canvas.bounds.height))
         }
@@ -363,7 +417,6 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         guard generation == animationGeneration else { CATransaction.commit(); return }
         // Each frame is the island's own silhouette at that size, so its
         // corners and shoulders stay true while the sides swing apart.
-        let motion = levelMotion ? NotchLevelMotion.frames(from: start, to: size) : NotchMotion.frames(from: start, to: size)
         let paths = motion.sizes.map(canvas.silhouettePath)
         // The floating controls emerge once the island reaches its size, while it still swings.
         if quickAccessConfiguration != nil {
@@ -375,14 +428,34 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         animation.keyTimes = motion.keyTimes.map { NSNumber(value: $0) }
         animation.calculationMode = .linear
         animation.duration = motion.duration
+        // Anchor beginTime AFTER synchronous SwiftUI layoutSubtreeIfNeeded() so
+        // first-frame view construction never eats the opening frames of the
+        // spring. Use a tiny 4ms lead only when growing a backing store; shrink
+        // starts immediately with zero dead-frame pause.
+        let now = CACurrentMediaTime()
+        let growing = size.width > start.width + 1 || size.height > start.height + 1 || revealing
+        let mediaBegin: CFTimeInterval
         if withdrawing && !geometry.floats {
-            animation.beginTime = CACurrentMediaTime() + NotchQuickAccessLayout.withdrawalDuration
+            mediaBegin = now + NotchQuickAccessLayout.withdrawalDuration
+        } else if growing {
+            mediaBegin = now + 0.004
+        } else {
+            mediaBegin = now
+        }
+        animation.beginTime = mediaBegin
+        if mediaBegin > now {
             animation.fillMode = .backwards
         }
         animation.delegate = self
         animation.setValue(generation, forKey: "notchGeneration")
         isAnimating = true
-        canvas.animate(animation, from: paths.first, motion: (start, size), levelMotion: levelMotion)
+        if deferredToNativeMotion {
+            canvas.transitionContent(effectiveTransition,
+                                     animatesArrival: animatesContentArrival, revealsHidden: revealing,
+                                     replacementDuration: swapsActivityMode ? 0.32 : 0.18,
+                                     synchronizedMediaBegin: mediaBegin)
+        }
+        canvas.animate(animation, from: paths.first, motion: (start, size), levelMotion: levelMotion, channels: activeChannels)
         CATransaction.commit()
         // The window already has its new frame; its layers go out at once,
         // not at the end of this turn of the run loop, so the screen never
@@ -676,7 +749,8 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
 
     private func fadeMissionControl(to alpha: CGFloat, completion: (() -> Void)? = nil) {
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
             panel.animator().alphaValue = alpha
         }, completionHandler: completion)
     }
@@ -820,11 +894,19 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
 /// keeps one stage, as large as the largest display and centred on the
 /// island, which no resize of the window changes.
 enum NotchStage {
+    /// Generous fixed upper bound that comfortably contains every expanded
+    /// island, quick-access gutter, and spring overshoot without allocating a
+    /// full 4K/5K display offscreen texture on `host` and `backdrop`.
+    private static let defaultMaxWidth: CGFloat = 1080
+    private static let defaultMaxHeight: CGFloat = 680
+
     static func size(including size: CGSize) -> CGSize {
         let largest = NSScreen.screens.reduce(CGSize.zero) {
             CGSize(width: max($0.width, $1.frame.width), height: max($0.height, $1.frame.height))
         }
-        return CGSize(width: max(size.width, largest.width), height: max(size.height, largest.height))
+        let targetWidth = largest.width > 0 ? min(largest.width, defaultMaxWidth) : defaultMaxWidth
+        let targetHeight = largest.height > 0 ? min(largest.height, defaultMaxHeight) : defaultMaxHeight
+        return CGSize(width: max(size.width, targetWidth), height: max(size.height, targetHeight))
     }
 
     /// A stage of `stage` size centred on the top of `bounds`.
@@ -1420,25 +1502,54 @@ private final class NotchCanvas: NSView {
     }
 
     /// The resize the silhouette is running, to draw the material for the
-    /// frame about to be shown rather than the one already on screen.
-    private var motionTimeline: (begin: CFTimeInterval, from: CGSize, to: CGSize, level: Bool)?
+    /// frame about to be shown rather than the one already on screen, and to
+    /// preserve real spring velocity across mid-flight reversals.
+    private var motionTimeline: (begin: CFTimeInterval, from: CGSize, to: CGSize, level: Bool,
+                                 channels: (width: NotchSpringChannel, height: NotchSpringChannel)?)?
     var motionProbeStart: CGSize? { motionTimeline?.from }
 
-    func animate(_ animation: CAAnimation, from: CGPath?, motion: (from: CGSize, to: CGSize)? = nil, levelMotion: Bool = false) {
+    /// Returns momentum-preserving spring channels when reversing an active
+    /// spring motion; returns nil when starting from rest.
+    func retargetChannels(to target: CGSize, fallbackStart: CGSize) -> (width: NotchSpringChannel, height: NotchSpringChannel)? {
+        guard silhouette.animation(forKey: Self.motionKey) != nil,
+              let timeline = motionTimeline, !timeline.level,
+              var channels = timeline.channels else { return nil }
+        let elapsed = max(0, CACurrentMediaTime() - timeline.begin)
+        let currentW = max(0, channels.width.sample(at: elapsed).value)
+        let currentH = max(0, channels.height.sample(at: elapsed).value)
+        // Guard against stale channels if geometry changed externally.
+        guard abs(currentW - fallbackStart.width) < 40, abs(currentH - fallbackStart.height) < 40 else { return nil }
+        channels.width.retarget(target.width, at: elapsed, spring: NotchMotion.spring(from: currentW, to: target.width, width: true))
+        channels.height.retarget(target.height, at: elapsed, spring: NotchMotion.spring(from: currentH, to: target.height, width: false))
+        return channels
+    }
+
+    func animate(_ animation: CAAnimation, from: CGPath?, motion: (from: CGSize, to: CGSize)? = nil,
+                 levelMotion: Bool = false, channels: (width: NotchSpringChannel, height: NotchSpringChannel)? = nil) {
         motionStart = nil
-        motionTimeline = motion.map { (animation.beginTime > 0 ? animation.beginTime : CACurrentMediaTime(), $0.from, $0.to, levelMotion) }
+        let mediaBegin = animation.beginTime > 0 ? animation.beginTime : CACurrentMediaTime()
+        motionTimeline = motion.map { (mediaBegin, $0.from, $0.to, levelMotion, channels) }
         silhouette.path = silhouettePath(for: contentSize)
         silhouetteSize = contentSize
         edge.path = silhouette.path
+        if animation.beginTime > 0 {
+            animation.beginTime = silhouette.convertTime(mediaBegin, from: nil)
+        }
         silhouette.add(animation, forKey: Self.motionKey)
         if let from { setBackdropContour(inCanvas(from)) }
-        // Only the material follows the display link; content layout and the
-        // native window remain fixed for the duration of the animation.
-        let link = displayLink(target: backdropTick, selector: #selector(NotchBackdropTick.fire(_:)))
-        backdropDisplayLink = link
-        link.add(to: .main, forMode: .common)
+        // Only run the 120Hz SwiftUI backdrop display link when glass or
+        // translucency is active. Solid black is GPU-composited directly by
+        // the canvas layer + CAShapeLayer mask with zero main-thread frames.
+        if usesGlass {
+            let link = displayLink(target: backdropTick, selector: #selector(NotchBackdropTick.fire(_:)))
+            backdropDisplayLink = link
+            link.add(to: .main, forMode: .common)
+        }
         if let borderAnimation = animation.copy() as? CAAnimation {
             borderAnimation.delegate = nil
+            if animation.beginTime > 0 {
+                borderAnimation.beginTime = edge.convertTime(mediaBegin, from: nil)
+            }
             edge.add(borderAnimation, forKey: Self.motionKey)
         }
     }
@@ -1467,16 +1578,31 @@ private final class NotchCanvas: NSView {
         updateCanvasBlack()
     }
 
-    func showActivityHandoffShell() {
+    func showActivityHandoffShell(from startSize: CGSize? = nil) {
         activityHandoffShell.removeAllAnimations()
         activityHandoffShell.frame = silhouette.frame
-        activityHandoffShell.path = silhouettePath(for: contentSize)
+        let finalPath = silhouettePath(for: contentSize)
+        activityHandoffShell.path = finalPath
         activityHandoffShell.opacity = 1
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        fade.duration = 0.18
-        activityHandoffShell.add(fade, forKey: "handoff")
+        if let startSize, startSize != contentSize,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let motion = NotchMotion.frames(from: startSize, to: contentSize)
+            let morph = CAKeyframeAnimation(keyPath: "path")
+            morph.values = motion.sizes.map(silhouettePath)
+            morph.keyTimes = motion.keyTimes.map { NSNumber(value: $0) }
+            morph.calculationMode = .linear
+            morph.duration = motion.duration
+            morph.beginTime = activityHandoffShell.convertTime(CACurrentMediaTime(), from: nil)
+            morph.fillMode = .backwards
+            activityHandoffShell.add(morph, forKey: "handoff.morph")
+        } else {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.22
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+            activityHandoffShell.add(fade, forKey: "handoff")
+        }
     }
 
     func removeActivityHandoffShell() {
@@ -1508,8 +1634,15 @@ private final class NotchCanvas: NSView {
         backdropTicks += 1
         guard let timeline = motionTimeline else { synchronizeBackdrop(); return }
         let time = max(0, target - timeline.begin)
-        let size = timeline.level ? NotchLevelMotion.size(at: time, from: timeline.from, to: timeline.to)
-            : NotchMotion.size(at: time, from: timeline.from, to: timeline.to)
+        let size: CGSize
+        if timeline.level {
+            size = NotchLevelMotion.size(at: time, from: timeline.from, to: timeline.to)
+        } else if let channels = timeline.channels {
+            size = CGSize(width: max(0, channels.width.sample(at: time).value),
+                          height: max(0, channels.height.sample(at: time).value))
+        } else {
+            size = NotchMotion.size(at: time, from: timeline.from, to: timeline.to)
+        }
         setBackdropContour(inCanvas(silhouettePath(for: size)))
     }
 
@@ -1520,7 +1653,8 @@ private final class NotchCanvas: NSView {
         // Immediately use the final model path after stopping the scheduler;
         // the presentation layer can still describe the preceding frame until
         // Core Animation commits this transaction.
-        let path = backdropDisplayLink == nil ? silhouette.path.map(inCanvas) : visiblePath
+        let animating = backdropDisplayLink != nil || silhouette.animation(forKey: Self.motionKey) != nil
+        let path = animating ? visiblePath : silhouette.path.map(inCanvas)
         if let path { setBackdropContour(path) }
     }
 
@@ -1544,7 +1678,8 @@ private final class NotchCanvas: NSView {
     private(set) var contentTransitionCount = 0
 
     func transitionContent(_ kind: NotchContentTransition, shapeSnaps: Bool = false,
-                           animatesArrival: Bool = true, revealsHidden: Bool = false, replacementDuration: CFTimeInterval = 0.18) {
+                           animatesArrival: Bool = true, revealsHidden: Bool = false, replacementDuration: CFTimeInterval = 0.18,
+                           synchronizedMediaBegin: CFTimeInterval? = nil) {
         guard kind != .none else { return }
         contentTransitionCount += 1
         let wasDeparting = departsContent
@@ -1572,7 +1707,8 @@ private final class NotchCanvas: NSView {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = revealsHidden ? 0 : currentOpacity
             fade.toValue = 1
-            fade.duration = revealsHidden ? 0.2 : 0.16
+            fade.duration = revealsHidden ? 0.18 : 0.14
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
             contentVisibility.add(fade, forKey: "notch.opacity")
         } else if kind == .replace {
             contentVisibility.opacity = 1
@@ -1584,13 +1720,13 @@ private final class NotchCanvas: NSView {
                 fade.fromValue = currentOpacity
                 fade.toValue = 1
                 fade.duration = replacementDuration
-                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
                 contentVisibility.add(fade, forKey: "notch.opacity")
             } else {
                 let transition = CATransition()
                 transition.type = .fade
                 transition.duration = replacementDuration
-                transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                transition.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
                 host.layer?.add(transition, forKey: kCATransition)
             }
         } else {
@@ -1598,45 +1734,47 @@ private final class NotchCanvas: NSView {
             // glass; alphaValue would remove the hosting view's AX/hit frame.
             let animation = CAKeyframeAnimation(keyPath: "opacity")
             let start: Float = kind == .dismiss || currentOpacity == 1 ? 0 : currentOpacity
-            // Give the silhouette a head start before revealing full-width
-            // content; content arriving small and out of focus can show
-            // sooner than sharp content could. Reversals continue from the
-            // opacity already on screen. A shape that snaps into place only
-            // needs its first frames drawn.
-            let keyTimes: [NSNumber] = kind == .dismiss ? [0, 0.65, 1] : shapeSnaps ? [0, 0.25, 1] : [0, 0.35, 1]
-            let duration: CFTimeInterval = kind == .dismiss ? 0.40 : shapeSnaps ? 0.2 : 0.45
+            // Smooth, unhurried arrival matching the silhouette's spring travel.
+            let keyTimes: [NSNumber] = kind == .dismiss ? [0, 0.42, 1] : shapeSnaps ? [0, 0.22, 1] : [0, 0.20, 1]
+            let duration: CFTimeInterval = kind == .dismiss ? 0.34 : shapeSnaps ? 0.20 : 0.42
             animation.values = [start, start, 1]
             animation.keyTimes = keyTimes
             animation.duration = duration
             animation.calculationMode = .linear
-            animation.timingFunctions = [CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeOut)]
+            animation.timingFunctions = [CAMediaTimingFunction(name: .linear),
+                                         CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)]
             if !animatesArrival, kind != .depart {
                 // The mask reveals the row as it moves. A separate wait here
                 // makes the meter appear only after the island has unfolded.
                 animation.values = [start, 1]
                 animation.keyTimes = [0, 1]
                 animation.duration = 0.22
-                animation.timingFunctions = [CAMediaTimingFunction(name: .easeOut)]
+                animation.timingFunctions = [CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)]
             }
             if kind == .depart {
-                // Departing content shrinks with the shape and stays hidden
-                // until the view has swapped it out, however late that is.
+                // Departing content glides inward with the shrinking silhouette
+                // and stays hidden until the view swaps in the resting strip.
                 animation.values = [currentOpacity, 0]
                 animation.keyTimes = [0, 1]
-                animation.duration = 0.16
+                animation.duration = 0.19
                 contentDepartureEndsAt = CACurrentMediaTime() + animation.duration
-                animation.timingFunctions = [CAMediaTimingFunction(name: .easeIn)]
+                animation.timingFunctions = [CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)]
                 animation.fillMode = .forwards
                 animation.isRemovedOnCompletion = false
                 animation.setValue(true, forKey: Self.departureKey)
             }
             contentVisibility.opacity = 1
+            if let mediaBegin = synchronizedMediaBegin {
+                animation.beginTime = contentVisibility.convertTime(mediaBegin, from: nil)
+                animation.fillMode = kind == .depart ? .both : .backwards
+            }
             contentVisibility.add(animation, forKey: "notch.opacity")
             // A fade is not motion; a shape that snaps into place brings no
             // blur or growth, and departing content only leaves.
             if !shapeSnaps, kind != .depart, animatesArrival {
                 beginArrival(opening: kind == .reveal, keyTimes: keyTimes, duration: duration,
-                             resuming: start > 0 ? presentedArrival ?? (blur: 0, scale: 1) : nil)
+                             resuming: start > 0 ? presentedArrival ?? (blur: 0, scale: 1) : nil,
+                             synchronizedMediaBegin: synchronizedMediaBegin)
             }
         }
         CATransaction.commit()
@@ -1696,11 +1834,10 @@ private final class NotchCanvas: NSView {
         let animation = CABasicAnimation(keyPath: "opacity")
         animation.fromValue = 0
         animation.toValue = 1
-        // The swapped view reaches the screen with a later update.
-        animation.beginTime = CACurrentMediaTime() + 0.06
+        animation.beginTime = CACurrentMediaTime() + 0.02
         animation.fillMode = .backwards
-        animation.duration = 0.14
-        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        animation.duration = 0.22
+        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
         contentVisibility.removeAnimation(forKey: "notch.opacity")
         contentVisibility.add(animation, forKey: "notch.opacity")
         CATransaction.commit()
@@ -1758,29 +1895,37 @@ private final class NotchCanvas: NSView {
     }
 
     private func beginArrival(opening: Bool, keyTimes: [NSNumber], duration: CFTimeInterval,
-                              resuming: (blur: CGFloat, scale: CGFloat)?) {
+                              resuming: (blur: CGFloat, scale: CGFloat)?,
+                              synchronizedMediaBegin: CFTimeInterval? = nil) {
         guard let layer = host.layer else { return }
         arrivalGeneration += 1
         let generation = arrivalGeneration
-        let begin = layer.convertTime(CACurrentMediaTime(), from: nil)
-        let radius = resuming?.blur ?? (opening ? 12 : 6)
+        let mediaBegin = synchronizedMediaBegin ?? CACurrentMediaTime()
+        let begin = layer.convertTime(mediaBegin, from: nil)
+        // Skip the expensive Gaussian blur render pass when shrinking/dismissing:
+        // closing content is already hidden under the mask fade and stays
+        // butter-smooth at 120Hz without an offscreen blur pass.
+        let radius = opening ? (resuming?.blur ?? 6.5) : 0
         if radius > 0, let filter = Self.makeArrivalBlur() {
             layer.filters = [filter]
             let blur = CAKeyframeAnimation(keyPath: "filters.\(Self.arrivalBlurName).inputRadius")
-            blur.values = [radius, opening ? radius / 2 : radius, 0]
+            blur.values = [radius, radius * 0.42, 0]
             blur.keyTimes = keyTimes
-            blur.timingFunctions = [CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeOut)]
+            blur.timingFunctions = [CAMediaTimingFunction(name: .linear),
+                                    CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)]
             blur.beginTime = begin
+            blur.fillMode = .backwards
             blur.duration = duration
             layer.add(blur, forKey: Self.arrivalBlurKey)
         }
-        let scale = resuming?.scale ?? (opening ? 0.86 : 1)
+        let scale = resuming?.scale ?? (opening ? 0.92 : 1)
         if scale != 1 {
             arrival = Arrival(begin: begin, duration: duration, scale: scale)
             installArrivalScale()
         }
         // A filter left in place, even at no radius, keeps an extra render pass.
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+        let cleanupDelay = max(0, (mediaBegin - CACurrentMediaTime())) + duration
+        DispatchQueue.main.asyncAfter(deadline: .now() + cleanupDelay) { [weak self] in
             guard let self, self.arrivalGeneration == generation else { return }
             self.endArrival()
         }
@@ -1797,8 +1942,9 @@ private final class NotchCanvas: NSView {
         let growth = CABasicAnimation(keyPath: "transform")
         growth.fromValue = NSValue(caTransform3D: arrivalTransform(scale: arrival.scale, in: layer))
         growth.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        growth.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+        growth.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
         growth.beginTime = arrival.begin
+        growth.fillMode = .backwards
         growth.duration = arrival.duration
         layer.add(growth, forKey: Self.arrivalScaleKey)
     }

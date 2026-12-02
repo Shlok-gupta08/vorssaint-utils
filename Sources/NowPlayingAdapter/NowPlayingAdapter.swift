@@ -172,24 +172,46 @@ public func vorssaintNowPlayingGet() {
     // previous command (a video, say) does not show buttons that do nothing.
     typealias CommandID = @convention(c) (AnyObject) -> Int32
     typealias CommandEnabled = @convention(c) (AnyObject) -> Bool
+    typealias CommandValue = @convention(c) (AnyObject, CFString) -> Unmanaged<AnyObject>?
     let capabilities = DispatchGroup()
     if watching,
        let selected,
        let commandID = function(handle, "MRMediaRemoteCommandInfoGetCommand", as: CommandID.self),
        let commandEnabled = function(handle, "MRMediaRemoteCommandInfoGetEnabled", as: CommandEnabled.self) {
+        let copyValue = function(handle, "MRMediaRemoteCommandInfoCopyValueForKey", as: CommandValue.self)
+        let repeatModeKey = NotchNativePlayback.stringConstant("kMRMediaRemoteCommandInfoRepeatMode")
+        let isActiveKey = NotchNativePlayback.stringConstant("kMRMediaRemoteCommandInfoIsActive")
         capabilities.enter()
         NotchNativePlayback.supportedCommands(selected, queue: queue) { commands in
-            func supports(_ command: Int32) -> Bool {
-                commands?.contains(where: {
+            func info(for command: Int32) -> AnyObject? {
+                commands?.first(where: {
                     commandID($0 as AnyObject) == command && commandEnabled($0 as AnyObject)
-                }) == true
+                }) as AnyObject?
             }
+            func supports(_ command: Int32) -> Bool { info(for: command) != nil }
             if commands != nil {
                 set("canPlay", supports(0))
                 set("canPause", supports(1))
                 set("canSeek", NotchNativePlayback.stringConstant("kMRMediaRemoteOptionPlaybackPosition") != nil && supports(24))
                 set("canSkipNext", supports(4))
                 set("canSkipPrevious", supports(5))
+                let repeatInfo = info(for: 25) ?? info(for: 7)
+                set("canRepeat", repeatInfo != nil)
+                if let repeatInfo, let copyValue, let key = repeatModeKey,
+                   let number = copyValue(repeatInfo, key as CFString)?.takeRetainedValue() as? NSNumber {
+                    switch number.intValue {
+                    case 1: set("repeatMode", "off")
+                    case 2: set("repeatMode", "one")
+                    case 3: set("repeatMode", "all")
+                    default: break
+                    }
+                }
+                let likeInfo = info(for: 21)
+                set("canLike", likeInfo != nil)
+                if let likeInfo, let copyValue, let key = isActiveKey,
+                   let active = copyValue(likeInfo, key as CFString)?.takeRetainedValue() as? NSNumber {
+                    set("isLiked", active.boolValue)
+                }
             }
             capabilities.leave()
             if commands != nil {
@@ -340,6 +362,16 @@ private func sendPlaybackCommand(_ request: NotchPlaybackRequest) {
         }
         identifier = 24
         options = [key: position] as CFDictionary
+    case .setRepeat(let mode):
+        if let key = NotchNativePlayback.stringConstant("kMRMediaRemoteOptionRepeatMode") {
+            let value: Int = mode == "one" ? 2 : mode == "all" ? 3 : 1
+            identifier = 25
+            options = [key: value] as CFDictionary
+        } else {
+            identifier = 7
+        }
+    case .toggleLike:
+        identifier = 21
     case .queue, .queueStop, .queuePlay, .validate, .source: return
     }
     emit(["sent": NotchNativePlayback.send(identifier, options: options, to: target)])

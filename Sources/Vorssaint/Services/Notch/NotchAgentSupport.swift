@@ -342,7 +342,7 @@ enum NotchAgentSupport {
     /// still bounds the wings on each display.
     static let stripWingRange: ClosedRange<CGFloat> = 44...220
     static let stripMarkSpacing: CGFloat = 10
-    static let stripMarkEdgePadding: CGFloat = 5
+    static let stripMarkEdgePadding: CGFloat = 1
     static func stripMarkSize(height: CGFloat) -> CGFloat {
         min(18, max(8, height - NotchLayout.compactEdgeGap * 2 - 4))
     }
@@ -362,10 +362,10 @@ enum NotchAgentSupport {
         return inset + stripMarkEdgePadding
     }
     /// Air between the camera and what sits beside it.
-    static let stripCameraGap: CGFloat = 6
+    static let stripCameraGap: CGFloat = 4
 
     static func stripTextSize(height: CGFloat) -> CGFloat { min(15, height - 7) }
-    static let stripTextEdgePadding: CGFloat = 8
+    static let stripTextEdgePadding: CGFloat = 2
     static func stripTextOuterInset(geometry: NotchGeometry) -> CGFloat {
         let size = stripTextSize(height: geometry.compactActivityContentHeight)
         let inset = !geometry.compactActivityUsesFooter
@@ -559,28 +559,53 @@ enum AgentFormat {
         return value.formatted(.percent.precision(.fractionLength(0)).locale(locale))
     }
 
+    private static let formatterLock = NSLock()
+    private static var durationFormatters: [String: DateComponentsFormatter] = [:]
+    private static var spanFormatters: [String: DateComponentsFormatter] = [:]
+
     /// "4m 12s", "1h 05m", "2d 3h", in the app's language.
     static func duration(_ seconds: TimeInterval, locale: Locale, units: Int = 2,
                          style: DateComponentsFormatter.UnitsStyle = .abbreviated) -> String {
-        let formatter = DateComponentsFormatter()
-        formatter.unitsStyle = style
-        formatter.maximumUnitCount = units
-        formatter.allowedUnits = seconds >= 86_400 ? [.day, .hour] : seconds >= 3600 ? [.hour, .minute] : [.minute, .second]
-        var calendar = Calendar.current
-        calendar.locale = locale
-        formatter.calendar = calendar
+        let bucket = seconds >= 86_400 ? 2 : seconds >= 3600 ? 1 : 0
+        let key = "\(locale.identifier)|\(style.rawValue)|\(units)|\(bucket)"
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        let formatter: DateComponentsFormatter
+        if let cached = durationFormatters[key] {
+            formatter = cached
+        } else {
+            let created = DateComponentsFormatter()
+            created.unitsStyle = style
+            created.maximumUnitCount = units
+            created.allowedUnits = bucket == 2 ? [.day, .hour] : bucket == 1 ? [.hour, .minute] : [.minute, .second]
+            var calendar = Calendar.current
+            calendar.locale = locale
+            created.calendar = calendar
+            durationFormatters[key] = created
+            formatter = created
+        }
         return formatter.string(from: max(0, seconds.isFinite ? seconds : 0)) ?? ""
     }
 
     /// "13 weeks" or "30 days", spelled out in the app's language.
     static func span(days: Int, locale: Locale) -> String {
-        let formatter = DateComponentsFormatter()
-        formatter.unitsStyle = .full
         let weeks = days % 7 == 0
-        formatter.allowedUnits = weeks ? [.weekOfMonth] : [.day]
-        var calendar = Calendar.current
-        calendar.locale = locale
-        formatter.calendar = calendar
+        let key = "\(locale.identifier)|\(weeks ? 1 : 0)"
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        let formatter: DateComponentsFormatter
+        if let cached = spanFormatters[key] {
+            formatter = cached
+        } else {
+            let created = DateComponentsFormatter()
+            created.unitsStyle = .full
+            created.allowedUnits = weeks ? [.weekOfMonth] : [.day]
+            var calendar = Calendar.current
+            calendar.locale = locale
+            created.calendar = calendar
+            spanFormatters[key] = created
+            formatter = created
+        }
         // Components, not an interval: an interval is measured from today and
         // can lose a week across a month.
         let count = max(0, days)

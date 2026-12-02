@@ -2446,13 +2446,76 @@ enum NotchTests {
         suite.expect(playing?.seekPosition(30) == nil && seekable?.seekPosition(.nan) == nil
                && seekable?.seekPosition(.infinity) == nil,
                "unsupported playback and non-finite positions cannot produce seek commands")
-        for command in [NotchPlaybackCommand.toggle, .next, .previous, .seek(0), .seek(12.75), .seek(604_800)] {
+        for command in [NotchPlaybackCommand.toggle, .next, .previous, .seek(0), .seek(12.75), .seek(604_800),
+                        .setRepeat("off"), .setRepeat("all"), .setRepeat("one"), .toggleLike] {
             suite.expect(command.message.flatMap(NotchPlaybackCommand.init(message:)) == command,
                    "playback commands survive their bounded pipe protocol")
         }
-        for invalid in ["", "stop", "seek", "seek -1", "seek nan", "seek inf", "seek 604801", "seek 10\\ntoggle", "seek 1 2"] {
+        for invalid in ["", "stop", "seek", "seek -1", "seek nan", "seek inf", "seek 604801", "seek 10\\ntoggle", "seek 1 2", "repeat invalid", "repeat"] {
             suite.expect(NotchPlaybackCommand(message: invalid) == nil, "malformed playback input is refused: \(invalid)")
         }
+        suite.expect(NotchRepeatMode.off.next == .all && NotchRepeatMode.all.next == .one && NotchRepeatMode.one.next == .off
+                     && NotchRepeatMode.off.nextBinary == .all && NotchRepeatMode.all.nextBinary == .off,
+                     "repeat modes cycle cleanly for both three-state and binary players")
+        let extrasReply = Data(String(decoding: playingReply, as: UTF8.self)
+            .replacingOccurrences(of: "\"pid\":12", with: "\"pid\":12,\"canRepeat\":true,\"repeatMode\":\"one\",\"canLike\":true,\"isLiked\":true").utf8)
+        let extras = NotchPlayback.decode(extrasReply, now: now)
+        suite.expect(extras?.canRepeat == true && extras?.repeatMode == .one && extras?.canLike == true && extras?.isLiked == true,
+                     "MediaRemote repeat and like state decode cleanly into playback")
+
+        // Native player classification for Apple Music, Spotify, browsers, Chrome PWAs, and desktop YTM.
+        func playbackFor(bundle: String, pid: Int32 = 99) -> NotchPlayback {
+            let snap = RadialNowPlayingSnapshot(title: "Ashke", artist: "Amrinder Gill", album: "Ashke - Single",
+                                                artworkData: nil, appBundleIdentifier: bundle, appPID: pid)
+            return NotchPlayback(track: snap, isPlaying: true, elapsed: 10, duration: 200, rate: 1, sampledAt: now, canSeek: true)
+        }
+        suite.expect(NotchMusicTrackState.playerKind(for: playbackFor(bundle: "com.apple.Music")) == .appleMusic
+                     && NotchMusicTrackState.playerKind(for: playbackFor(bundle: "com.spotify.client")) == .spotify
+                     && NotchMusicTrackState.playerKind(for: playbackFor(bundle: "com.apple.Safari")) == .safariBrowser(bundleID: "com.apple.Safari")
+                     && NotchMusicTrackState.playerKind(for: playbackFor(bundle: "com.google.Chrome")) == .chromiumBrowser(bundleID: "com.google.Chrome")
+                     && NotchMusicTrackState.playerKind(for: playbackFor(bundle: "com.google.Chrome.app.cinhimbnkkaeohfgghhklpknlkffjgod")) == .chromePWA(bundleID: "com.google.Chrome.app.cinhimbnkkaeohfgghhklpknlkffjgod", pid: 99)
+                     && NotchMusicTrackState.playerKind(for: playbackFor(bundle: "com.github.th-ch.youtube-music")) == .youtubeMusicDesktop(pid: 99),
+                     "native repeat and like bridge classifies Apple Music, Spotify, browsers, Chrome PWAs, and YTM desktop")
+
+        // From-scratch lyrics engine normalization, ranking, synced preference, and cache.
+        let ytPlayback = NotchPlayback(
+            track: RadialNowPlayingSnapshot(title: "The Weeknd - Blinding Lights (Official Music Video) (feat. Guest)",
+                                            artist: "", album: "After Hours (Deluxe)", artworkData: nil,
+                                            appBundleIdentifier: "com.google.Chrome", appPID: 50),
+            isPlaying: true, elapsed: 0, duration: 200, rate: 1, sampledAt: now, canSeek: true)
+        let cleaned = NotchLyricsEngine.cleanMetadata(for: NotchMusicIdentity(ytPlayback))
+        suite.expect(cleaned.artist == "The Weeknd" && cleaned.title == "Blinding Lights",
+                     "lyrics engine splits YouTube titles and strips official video / featuring noise")
+
+        let topicPlayback = NotchPlayback(
+            track: RadialNowPlayingSnapshot(title: "Ashke (From \"Ashke\")", artist: "Amrinder Gill - Topic",
+                                            album: "Ashke - Single", artworkData: nil,
+                                            appBundleIdentifier: "com.apple.Music", appPID: 51),
+            isPlaying: true, elapsed: 0, duration: 215, rate: 1, sampledAt: now, canSeek: true)
+        let topicMeta = NotchLyricsEngine.cleanMetadata(for: NotchMusicIdentity(topicPlayback))
+        suite.expect(topicMeta.artist == "Amrinder Gill" && topicMeta.title == "Ashke",
+                     "lyrics engine cleans Topic suffixes and soundtrack qualifiers")
+
+        let plainCandidate = NotchLyricsEngine.Candidate(
+            trackName: "Ashke", artistName: "Amrinder Gill", duration: 215,
+            syncedLyrics: "", plainLyrics: "Plain verse", instrumental: false)
+        let syncedCandidate = NotchLyricsEngine.Candidate(
+            trackName: "Ashke", artistName: "Amrinder Gill", duration: 218,
+            syncedLyrics: "[00:05.00]<00:05.10>First <00:06.00>line\n[00:10.50]Second line", plainLyrics: "First line\nSecond line", instrumental: false)
+        let wrongCandidate = NotchLyricsEngine.Candidate(
+            trackName: "Unrelated Song", artistName: "Other Artist", duration: 215,
+            syncedLyrics: "[00:05.00]Wrong", plainLyrics: "Wrong", instrumental: false)
+        let picked = NotchLyricsEngine.pickBest(from: [plainCandidate, wrongCandidate, syncedCandidate], for: topicMeta)
+        suite.expect(picked?.lines.count == 2 && picked?.lines.first?.text == "First line",
+                     "lyrics engine ranks synced lyrics above plain lyrics and tolerates minor duration differences")
+        suite.expect(NotchLyricsEngine.pickBest(from: [wrongCandidate], for: topicMeta) == nil,
+                     "lyrics engine refuses unrelated search results")
+        let identity = NotchMusicIdentity(topicPlayback)
+        NotchLyricsEngine.clearCache()
+        if let picked { NotchLyricsEngine.store(picked, for: identity) }
+        suite.expect(NotchLyricsEngine.cached(for: identity) == picked,
+                     "lyrics engine caches fetched lyrics per track identity")
+        NotchLyricsEngine.clearCache()
         suite.expect(NotchPlaybackCommand.seek(.nan).message == nil
                && NotchPlaybackCommand.seek(-1).message == nil,
                "invalid internal positions cannot be serialized into adapter input")

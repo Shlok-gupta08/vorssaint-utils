@@ -25,6 +25,48 @@ struct NotchArtworkTint: Equatable {
     }
 }
 
+/// Repeat state across MediaRemote, Apple Music, Spotify, and YouTube Music.
+enum NotchRepeatMode: String, Equatable, CaseIterable {
+    case off, all, one
+
+    var next: NotchRepeatMode {
+        switch self {
+        case .off: return .all
+        case .all: return .one
+        case .one: return .off
+        }
+    }
+
+    /// Cycle for apps that only expose a binary repeat switch (e.g. Spotify AppleScript).
+    var nextBinary: NotchRepeatMode {
+        self == .off ? .all : .off
+    }
+
+    var symbol: String {
+        self == .one ? "repeat.1" : "repeat"
+    }
+
+    var isActive: Bool { self != .off }
+
+    /// MediaRemote `MRRepeatMode`: 1 = off, 2 = one, 3 = all.
+    var mediaRemoteValue: Int {
+        switch self {
+        case .off: return 1
+        case .one: return 2
+        case .all: return 3
+        }
+    }
+
+    init?(mediaRemoteValue: Int) {
+        switch mediaRemoteValue {
+        case 1: self = .off
+        case 2: self = .one
+        case 3: self = .all
+        default: return nil
+        }
+    }
+}
+
 struct NotchPlayback: Equatable {
     /// How long a song stays shown after a reading finds nothing playing,
     /// which a player moving on to its next song can report for a moment.
@@ -44,6 +86,10 @@ struct NotchPlayback: Equatable {
     /// Nil when the player's commands could not be read.
     var canSkipNext: Bool? = nil
     var canSkipPrevious: Bool? = nil
+    var canRepeat: Bool? = nil
+    var repeatMode: NotchRepeatMode? = nil
+    var canLike: Bool? = nil
+    var isLiked: Bool? = nil
 
     func position(at date: Date) -> TimeInterval {
         min(duration, max(0, elapsed + (isPlaying ? max(0, date.timeIntervalSince(sampledAt)) * rate : 0)))
@@ -87,7 +133,11 @@ struct NotchPlayback: Equatable {
                              commandContext: commandContext?.pid == track.appPID ? commandContext : nil,
                              canSendCommandsDirectly: canSendCommandsDirectly,
                              canSkipNext: reply.info["canSkipNext"] as? Bool,
-                             canSkipPrevious: reply.info["canSkipPrevious"] as? Bool)
+                             canSkipPrevious: reply.info["canSkipPrevious"] as? Bool,
+                             canRepeat: reply.info["canRepeat"] as? Bool,
+                             repeatMode: (reply.info["repeatMode"] as? String).flatMap(NotchRepeatMode.init(rawValue:)),
+                             canLike: reply.info["canLike"] as? Bool,
+                             isLiked: reply.info["isLiked"] as? Bool)
     }
 }
 

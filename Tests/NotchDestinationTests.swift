@@ -11,10 +11,11 @@ enum NotchDestinationContract {
     enum ReviewDefaults { static var current: UserDefaults! }
     enum NotchContentTransition { case none, reveal, replace, dismiss }
     final class Panel {
+        var isVisible = true
         var isKeyWindow = true
         var acceptsKeyFocus = false
-        func makeKey() {}
-        func resignKey() {}
+        func makeKey() { isKeyWindow = true }
+        func resignKey() { isKeyWindow = false }
     }
     final class Host {
         var interruptions = 0

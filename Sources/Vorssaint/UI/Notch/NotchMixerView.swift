@@ -72,13 +72,13 @@ struct NotchMixerView: View {
 
     private func toggleOptions() {
         editingVolumeID = nil
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showingOptions.toggle() }
+        withAnimation(VorssaintMotion.spring(VorssaintMotion.switchSpring, reduced: reduceMotion)) { showingOptions.toggle() }
     }
 
     /// What Escape does: it only ever closes the options.
     private func closeOptions() {
         editingVolumeID = nil
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showingOptions = false }
+        withAnimation(VorssaintMotion.spring(VorssaintMotion.closeSpring, reduced: reduceMotion)) { showingOptions = false }
     }
 
     @ViewBuilder private var desk: some View {
@@ -173,7 +173,7 @@ private struct NotchEditablePercent: View {
                     .font(.system(size: height > 18 ? 12 : 10, weight: .medium)).monospacedDigit()
                     .foregroundStyle(tint)
                     .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: percent)
+                    .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: percent)
             }
             .frame(maxWidth: .infinity, minHeight: height)
         } onCommit: { commit($0) }
@@ -208,7 +208,7 @@ private struct NotchMasterFader: View {
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(muted ? Color.red : Color.white)
                     .contentTransition(.symbolEffect(.replace))
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: muted)
+                    .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: muted)
                     .frame(width: 32, height: 32)
                     .contentShape(Circle())
             }

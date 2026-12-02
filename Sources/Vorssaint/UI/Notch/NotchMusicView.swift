@@ -90,6 +90,7 @@ struct NotchMusicView: View {
             guard !preview else { return }
             syncExtras()
             service.refreshAutomation()
+            service.refreshTrackState(allowPrompt: true)
         }
         .onChange(of: extra) { syncExtras() }
         .onChange(of: service.playback.map(NotchMusicIdentity.init)) { syncExtras() }
@@ -153,8 +154,8 @@ struct NotchMusicView: View {
                     .scaleEffect(playback.isPlaying || reduceMotion ? 1 : 0.94)
                     .shadow(color: halo.opacity(0.42), radius: 20, y: 7)
                     .shadow(color: halo.opacity(0.2), radius: 42, y: 14)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: playback.isPlaying)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.45), value: halo)
+                    .animation(VorssaintMotion.spring(VorssaintMotion.expandSpring, reduced: reduceMotion), value: playback.isPlaying)
+                    .animation(VorssaintMotion.spring(VorssaintMotion.openSpring, reduced: reduceMotion), value: halo)
             }
             .buttonStyle(NotchButtonStyle(cornerRadius: 24))
             .help(text.mediaNowPlaying)
@@ -236,15 +237,14 @@ private struct NotchMediaSourcePager: View {
 
     private func sourceTab(_ source: NotchPlaybackSource) -> some View {
         let active = focusedPID == source.pid
-        let title = source.displayName
-            ?? NSRunningApplication(processIdentifier: source.pid)?.localizedName
-            ?? source.bundleIdentifier
+        let runningApp = NSRunningApplication(processIdentifier: source.pid)
+        let title = source.displayName ?? runningApp?.localizedName ?? source.bundleIdentifier
         return Button {
             focusedPID = source.pid
             service.browseSource(source.selection)
         } label: {
             HStack(spacing: compact ? 5 : 7) {
-                if let icon = NSRunningApplication(processIdentifier: source.pid)?.icon {
+                if let icon = runningApp?.icon {
                     Image(nsImage: icon).resizable().interpolation(.high).frame(width: height - 8, height: height - 8)
                 } else {
                     Image(systemName: "play.square.fill").font(.system(size: compact ? 10 : 12, weight: .medium))
@@ -320,7 +320,10 @@ private struct NotchMusicTransport: View {
     }
 
     private var transportButtons: some View {
-        HStack(spacing: compact ? 14 : 22) {
+        HStack(spacing: compact ? 10 : 16) {
+            if service.supportsLike {
+                likeButton
+            }
             if !service.lacksTrackSkipping(.previous) {
                 playbackButton("backward.end.fill", title: text.mediaPrevious, command: .previous)
             }
@@ -328,8 +331,62 @@ private struct NotchMusicTransport: View {
             if !service.lacksTrackSkipping(.next) {
                 playbackButton("forward.end.fill", title: text.mediaNext, command: .next)
             }
+            if service.supportsRepeat {
+                repeatButton
+            }
         }
         .frame(height: height)
+        .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: service.supportsLike)
+        .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: service.supportsRepeat)
+    }
+
+    private var likeButton: some View {
+        let liked = service.isLiked == true
+        return Button {
+            service.toggleLike(allowPrompt: !preview)
+        } label: {
+            Image(systemName: liked ? "heart.fill" : "heart")
+                .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                .foregroundStyle(liked ? Color(red: 1.0, green: 0.25, blue: 0.45) : .white.opacity(0.62))
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, value: reduceMotion ? false : liked)
+                .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: liked)
+                .frame(width: compact ? 26 : 30, height: height - 8)
+                .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(NotchButtonStyle())
+        .accessibilityLabel(liked ? "Unlike" : "Like")
+        .accessibilityAddTraits(liked ? [.isSelected] : [])
+        .help(liked ? "Remove Like" : "Like Track")
+    }
+
+    private var repeatButton: some View {
+        let mode = service.repeatMode
+        let active = mode.isActive
+        let accent = service.artworkTint?.color ?? .white
+        let label = mode == .one ? "Repeat One" : mode == .all ? "Repeat All" : "Repeat Off"
+        return Button {
+            service.cycleRepeat(allowPrompt: !preview)
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: mode.symbol)
+                    .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                    .foregroundStyle(active ? accent : .white.opacity(0.62))
+                    .contentTransition(.symbolEffect(.replace))
+                Circle()
+                    .fill(accent)
+                    .frame(width: 3.5, height: 3.5)
+                    .opacity(active ? 1 : 0)
+                    .scaleEffect(active ? 1 : 0.2)
+            }
+            .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: mode)
+            .frame(width: compact ? 26 : 30, height: height - 8)
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(NotchButtonStyle())
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+        .help(label)
     }
 
     private var toggleButton: some View {
@@ -345,7 +402,7 @@ private struct NotchMusicTransport: View {
                 .font(.system(size: compact ? 14 : 17, weight: .semibold))
                 .foregroundStyle(.black)
                 .contentTransition(.symbolEffect(.replace))
-                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: showsPlaying)
+                .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: showsPlaying)
                 .frame(width: height, height: height)
                 .background(.white, in: Circle())
                 .contentShape(Circle())
@@ -529,6 +586,11 @@ struct NotchMusicControlsView: View {
         .frame(height: height)
         .modifier(NotchControlSurface(cornerRadius: 18))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .onAppear { if !preview { music.refreshAutomation() } }
+        .onAppear {
+            if !preview {
+                music.refreshAutomation()
+                music.refreshTrackState(allowPrompt: true)
+            }
+        }
     }
 }

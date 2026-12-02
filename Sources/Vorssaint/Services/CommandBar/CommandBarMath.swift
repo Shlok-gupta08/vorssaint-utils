@@ -46,26 +46,40 @@ enum CommandBarMath {
         return number < 0 ? "(\(localized))" : localized
     }
 
+    private static let formatterLock = NSLock()
+    private static var numberFormatters: [String: NumberFormatter] = [:]
+
     /// Rounds away floating point noise (0.1 + 0.2 must read as 0.3) and
     /// writes the number with the separators of this Mac.
     static func format(_ value: Double, locale: Locale = .current) -> String? {
         let rounded = significantRounded(value)
         guard rounded.isFinite else { return nil }
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.minimumFractionDigits = 0
         let magnitude = abs(rounded)
-        if rounded != 0, magnitude >= 1e12 || magnitude < 1e-6 {
-            // Plain digits would print a billionth as "0" and a huge product
-            // as a wall of zeros; both read as a wrong answer.
-            formatter.numberStyle = .scientific
-            formatter.usesSignificantDigits = true
-            formatter.maximumSignificantDigits = 8
-            formatter.exponentSymbol = "e"
+        let scientific = rounded != 0 && (magnitude >= 1e12 || magnitude < 1e-6)
+        let key = "\(locale.identifier)|\(scientific ? "s" : "d")"
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        let formatter: NumberFormatter
+        if let cached = numberFormatters[key] {
+            formatter = cached
         } else {
-            formatter.numberStyle = .decimal
-            formatter.usesGroupingSeparator = true
-            formatter.maximumFractionDigits = 8
+            let created = NumberFormatter()
+            created.locale = locale
+            created.minimumFractionDigits = 0
+            if scientific {
+                // Plain digits would print a billionth as "0" and a huge product
+                // as a wall of zeros; both read as a wrong answer.
+                created.numberStyle = .scientific
+                created.usesSignificantDigits = true
+                created.maximumSignificantDigits = 8
+                created.exponentSymbol = "e"
+            } else {
+                created.numberStyle = .decimal
+                created.usesGroupingSeparator = true
+                created.maximumFractionDigits = 8
+            }
+            numberFormatters[key] = created
+            formatter = created
         }
         // -0 is an answer no one asked for.
         return formatter.string(from: NSNumber(value: rounded == 0 ? 0 : rounded))

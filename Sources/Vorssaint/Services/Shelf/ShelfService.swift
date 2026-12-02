@@ -2712,9 +2712,11 @@ final class ShelfService: ObservableObject {
                 return
             }
             let elapsed = Date().timeIntervalSince(self.autoHideFadeStart ?? Date())
-            let progress = min(1, elapsed / self.autoHideFadeDuration)
-            panel.alphaValue = 1 - CGFloat(progress)
-            guard progress >= 1 else { return }
+            let linear = min(1, elapsed / self.autoHideFadeDuration)
+            // Smooth cubic ease-out instead of flat linear fade.
+            let eased = linear * linear * (3 - 2 * linear)
+            panel.alphaValue = 1 - CGFloat(eased)
+            guard linear >= 1 else { return }
             timer.invalidate()
             self.autoHideFadeTimer = nil
             self.autoHideFadeStart = nil

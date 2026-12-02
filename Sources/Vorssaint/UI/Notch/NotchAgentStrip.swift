@@ -41,7 +41,7 @@ struct NotchAgentStrip: View {
                 .padding(.leading, NotchAgentSupport.stripMarkOuterInset(geometry: geometry))
                 .padding(.trailing, NotchAgentSupport.stripCameraGap)
                 .frame(width: geometry.compactActivityWingWidth, height: geometry.compactActivityContentHeight,
-                       alignment: .center)
+                       alignment: .leading)
                 .contentShape(Rectangle())
             }
             Color.clear.frame(width: geometry.compactActivityCameraGap)

@@ -250,7 +250,18 @@ struct NotchView: View {
             if focused, let notice = service.notice { service.activateNotice(notice) }
             else { service.activatePillActivity(activity) }
         }
-        .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: NotchQuickAccessLayout.withdrawalDuration)))
+        .transition(
+            reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity
+                    .combined(with: .scale(scale: 0.72, anchor: .center))
+                    .animation(VorssaintMotion.openSpring),
+                removal: .opacity
+                    .combined(with: .scale(scale: 0.72, anchor: .center))
+                    .animation(VorssaintMotion.closeSpring)
+            )
+        )
         .onHover { service.hoverPillActivity(activity, entered: $0) }
         .onContinuousHover { phase in
             if case .active = phase { service.hoverPillActivity(activity, entered: true) }
@@ -301,11 +312,12 @@ struct NotchView: View {
                                      onReadingShapeChange: { service.refreshPresentation() })
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28),
+        .animation(VorssaintMotion.spring(VorssaintMotion.openSpring, reduced: reduceMotion),
                    value: service.expanded && activity == service.expandedPillActivity)
         .modifier(NotchActivityViewport(size: size, x: x,
             geometry: focused ? service.geometry : service.activitySatelliteGeometry, focused: focused,
-            cameraLevel: focused && !service.expanded && service.notice?.isLevelFeedback == true))
+            cameraLevel: focused && !service.expanded && service.notice?.isLevelFeedback == true,
+            emergesFromResting: true))
     }
 
     /// Reuse the camera-fitted strips, including their measured insets and
@@ -610,7 +622,7 @@ struct NotchView: View {
                !service.modules.isEmpty, launcher.activeUtility == nil {
                 NotchIconButton(symbol: launcher.isEditing ? "checkmark" : "slider.horizontal.3",
                                 title: text.customizeTools, selected: launcher.isEditing) {
-                    withAnimation(.easeOut(duration: 0.15)) { launcher.isEditing.toggle() }
+                    withAnimation(VorssaintMotion.spring(VorssaintMotion.switchSpring, reduced: reduceMotion)) { launcher.isEditing.toggle() }
                 }
             }
             if showsCapturesClear { NotchClearCapturesButton() }
@@ -651,7 +663,7 @@ struct NotchView: View {
                 .accessibilityHidden(true)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: revealed)
+        .animation(VorssaintMotion.spring(VorssaintMotion.hoverSpring, reduced: reduceMotion), value: revealed)
     }
 
     private var navigationTitle: String {
@@ -1002,6 +1014,7 @@ struct NotchActivityViewport: ViewModifier {
     let focused: Bool
     let cameraLevel: Bool
     let targetX: CGFloat
+    let emergesFromResting: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var widthMotion: NotchSpringChannel
     @State private var heightMotion: NotchSpringChannel
@@ -1015,12 +1028,31 @@ struct NotchActivityViewport: ViewModifier {
     var motionProbe: ((CGRect) -> Void)? = nil
 #endif
 
-    init(size: CGSize, x: CGFloat = 0, geometry: NotchGeometry, focused: Bool = false, cameraLevel: Bool = false) {
+    init(size: CGSize, x: CGFloat = 0, geometry: NotchGeometry, focused: Bool = false, cameraLevel: Bool = false,
+         emergesFromResting: Bool = false) {
         targetSize = size
         targetX = x
-        _widthMotion = State(initialValue: NotchSpringChannel(size.width))
-        _heightMotion = State(initialValue: NotchSpringChannel(size.height))
-        _positionMotion = State(initialValue: NotchSpringChannel(x))
+        self.emergesFromResting = emergesFromResting
+        let shouldEmerge = emergesFromResting && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if shouldEmerge && focused {
+            let resting = geometry.restingSize(showsContent: false)
+            if abs(size.width - resting.width) > 4 || abs(size.height - resting.height) > 4 {
+                _widthMotion = State(initialValue: NotchSpringChannel(resting.width))
+                _heightMotion = State(initialValue: NotchSpringChannel(resting.height))
+            } else {
+                _widthMotion = State(initialValue: NotchSpringChannel(size.width))
+                _heightMotion = State(initialValue: NotchSpringChannel(size.height))
+            }
+            _positionMotion = State(initialValue: NotchSpringChannel(x))
+        } else if shouldEmerge && !focused && abs(x) > 1 {
+            _widthMotion = State(initialValue: NotchSpringChannel(size.width))
+            _heightMotion = State(initialValue: NotchSpringChannel(size.height))
+            _positionMotion = State(initialValue: NotchSpringChannel(x * 0.45))
+        } else {
+            _widthMotion = State(initialValue: NotchSpringChannel(size.width))
+            _heightMotion = State(initialValue: NotchSpringChannel(size.height))
+            _positionMotion = State(initialValue: NotchSpringChannel(x))
+        }
         self.geometry = geometry
         self.focused = focused
         self.cameraLevel = cameraLevel
@@ -1071,6 +1103,41 @@ struct NotchActivityViewport: ViewModifier {
             // to each interpolated viewport, without starting another spring.
             .transaction { $0.animation = nil }
         }
+        .onAppear {
+            guard emergesFromResting, !reduceMotion else { return }
+            if focused {
+                let resting = geometry.restingSize(showsContent: false)
+                guard abs(targetSize.width - resting.width) > 4 || abs(targetSize.height - resting.height) > 4 else { return }
+                let now = Date()
+                widthMotion = NotchSpringChannel(resting.width)
+                heightMotion = NotchSpringChannel(resting.height)
+                widthMotion.retarget(targetSize.width, at: 0,
+                                     spring: NotchMotion.spring(from: resting.width, to: targetSize.width, width: true))
+                heightMotion.retarget(targetSize.height, at: 0,
+                                      spring: NotchMotion.spring(from: resting.height, to: targetSize.height, width: false))
+                started = now
+                moving = true
+                let token = now
+                let settling = max(widthMotion.settlingTime, heightMotion.settlingTime) + 0.04
+                DispatchQueue.main.asyncAfter(deadline: .now() + settling) {
+                    guard started == token else { return }
+                    moving = false
+                }
+            } else if abs(targetX) > 1 {
+                let now = Date()
+                let originX = targetX * 0.45
+                positionMotion = NotchSpringChannel(originX)
+                positionMotion.retarget(targetX, at: 0, spring: NotchMotion.spring(from: abs(originX), to: abs(targetX), width: true))
+                started = now
+                moving = true
+                let token = now
+                let settling = positionMotion.settlingTime + 0.04
+                DispatchQueue.main.asyncAfter(deadline: .now() + settling) {
+                    guard started == token else { return }
+                    moving = false
+                }
+            }
+        }
         .onChange(of: cameraLevel) {
             if cameraLevel { retainsCameraProfile = true }
         }
@@ -1096,7 +1163,7 @@ struct NotchActivityViewport: ViewModifier {
                 positionMotion = NotchSpringChannel(targetX)
             }
             let token = now
-            let settling = max(widthMotion.settlingTime, heightMotion.settlingTime, positionMotion.settlingTime)
+            let settling = max(widthMotion.settlingTime, heightMotion.settlingTime, positionMotion.settlingTime) + 0.03
             DispatchQueue.main.asyncAfter(deadline: .now() + settling) {
                 guard started == token else { return }
                 moving = false

@@ -47,6 +47,8 @@ struct NotchQueueSelection: Equatable {
 enum NotchPlaybackCommand: Equatable {
     case toggle, next, previous
     case seek(Double)
+    case setRepeat(String)
+    case toggleLike
     case queue(UUID), queueStop, queuePlay(NotchQueueSelection)
     case validate(UUID, NotchPlaybackContext)
     case source(NotchPlaybackSource.Selection?)
@@ -58,10 +60,15 @@ enum NotchPlaybackCommand: Equatable {
         case "toggle": self = .toggle
         case "next": self = .next
         case "previous": self = .previous
+        case "like-toggle": self = .toggleLike
         case "queue-stop": self = .queueStop
         case "source-auto": self = .source(nil)
         default:
             let parts = message.split(separator: " ", omittingEmptySubsequences: false)
+            if parts.count == 2, parts[0] == "repeat",
+               ["off", "all", "one"].contains(String(parts[1])) {
+                self = .setRepeat(String(parts[1])); return
+            }
             if parts.count == 3, parts[0] == "source", let pid = Int32(parts[1]),
                let data = Data(base64Encoded: String(parts[2])), let bundle = String(data: data, encoding: .utf8) {
                 let selection = NotchPlaybackSource.Selection(pid: pid, bundleIdentifier: bundle)
@@ -100,7 +107,7 @@ enum NotchPlaybackCommand: Equatable {
 
     var requiresPlaybackContext: Bool {
         switch self {
-        case .toggle, .next, .previous, .seek: return true
+        case .toggle, .next, .previous, .seek, .setRepeat, .toggleLike: return true
         case .queue, .queueStop, .queuePlay, .validate, .source: return false
         }
     }
@@ -110,6 +117,8 @@ enum NotchPlaybackCommand: Equatable {
         case .toggle: return "toggle"
         case .next: return "next"
         case .previous: return "previous"
+        case .setRepeat(let mode): return ["off", "all", "one"].contains(mode) ? "repeat \(mode)" : nil
+        case .toggleLike: return "like-toggle"
         case .queue(let id): return "queue \(id.uuidString)"
         case .queueStop: return "queue-stop"
         case .source(nil): return "source-auto"

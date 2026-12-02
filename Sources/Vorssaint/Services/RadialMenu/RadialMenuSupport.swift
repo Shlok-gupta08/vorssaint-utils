@@ -564,8 +564,11 @@ enum RadialNowPlayingSupport {
             if let value = fields[key] as? NSNumber { info[key] = value }
         }
         if fields["artworkUnchanged"] as? Bool == true { info["artworkUnchanged"] = true }
-        for key in ["canSeek", "canSkipNext", "canSkipPrevious"] {
+        for key in ["canSeek", "canSkipNext", "canSkipPrevious", "canRepeat", "canLike", "isLiked"] {
             if let value = fields[key] as? Bool { info[key] = value }
+        }
+        if let mode = fields["repeatMode"] as? String, ["off", "all", "one"].contains(mode) {
+            info["repeatMode"] = mode
         }
         if let identifier = fields["itemIdentifier"] as? String, !identifier.isEmpty,
            identifier.utf8.count <= 512, !identifier.contains("\0") { info["itemIdentifier"] = identifier }

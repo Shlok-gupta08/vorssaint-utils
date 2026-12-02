@@ -40,6 +40,10 @@ enum NotchVolumeFeedbackTests {
         var notice: NotchNotice?
         var presented: [NotchNotice] = []
         @discardableResult
+        func showLevelNotice(_ incoming: NotchNotice) -> Bool {
+            show(incoming)
+        }
+        @discardableResult
         func show(_ incoming: NotchNotice) -> Bool {
             guard showsSystemFeedback,
                   NotchSupport.shouldReplace(notice?.event, with: incoming.event) else { return false }

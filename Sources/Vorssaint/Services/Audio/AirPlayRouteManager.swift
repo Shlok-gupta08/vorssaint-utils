@@ -334,9 +334,11 @@ final class AirPlayRouteManager: NSObject, ObservableObject {
         streamLock.unlock()
         let wanted = streaming && onChange != nil && isAvailable
         if wanted, pollTimer == nil {
-            pollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
                 self?.refreshActiveDevice()
             }
+            timer.tolerance = 0.35
+            pollTimer = timer
         } else if !wanted, let timer = pollTimer {
             timer.invalidate()
             pollTimer = nil

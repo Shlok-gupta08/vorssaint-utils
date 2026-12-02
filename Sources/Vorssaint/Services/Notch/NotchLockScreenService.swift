@@ -4,6 +4,8 @@
 import AppKit
 import AudioToolbox
 import Combine
+import IOKit.pwr_mgt
+import QuartzCore
 import SwiftUI
 
 /// The island over the lock screen: music on a pane of Liquid Glass between
@@ -29,8 +31,25 @@ final class NotchLockScreenService {
     private let model = NotchLockScreenModel()
     /// The player and the line of activities.
     private var scene: [NotchLockScreenPanel] = []
+    private var artExpandPanel: NotchLockScreenPanel?
+    private var artExpandDismissWork: DispatchWorkItem?
+    private var levelPanel: NotchLockScreenPanel?
+    private var levelDismissWork: DispatchWorkItem?
+    private var levelPanelHideWork: DispatchWorkItem?
+    private var displayWakeAssertion: IOPMAssertionID = 0
+    private var displayWakeTimer: Timer?
+    private var unlockWatchTimer: Timer?
+    private var unlockAppObserver: NSObjectProtocol?
+    private var unlockSpaceObserver: NSObjectProtocol?
+    private var sawLoginWindowOnScreen = false
+    private var lastObservedPlaying = false
+    private var lastObservedTrackID: NotchMusicIdentity?
     private var island: NotchLockScreenPanel?
     private var space: NotchOverlaySpace?
+    /// Dedicated level-400 Space for the player widget, activity row, and
+    /// expanded artwork so `sceneSpace.setVisible(false)` atomically hides
+    /// all lock-screen widgets in 1 vsync on unlock while the padlock finishes.
+    private var sceneSpace: NotchOverlaySpace?
     private var cachedSpace: NotchOverlaySpace?
     private var preparationWork: DispatchWorkItem?
     private var sceneWork: DispatchWorkItem?
@@ -42,7 +61,11 @@ final class NotchLockScreenService {
     private var wasLocked = false
     private var isScreenSaver = false
 
-    private init() {}
+    private init() {
+        model.onArtworkExpandChanged = { [weak self] expanded in
+            self?.setArtworkExpanded(expanded)
+        }
+    }
 
     var isShowing: Bool { space != nil }
 
@@ -156,6 +179,9 @@ final class NotchLockScreenService {
         // Settled before any view reads it, so a padlock about to close is
         // drawn open from its first frame.
         padlockWork?.cancel()
+        model.resetPresentation(resetDismissal: true)
+        lastObservedPlaying = NotchMusicService.shared.playback?.isPlaying == true
+        lastObservedTrackID = NotchMusicService.shared.playback.map(NotchMusicIdentity.init)
         model.padlockOpen = closingPadlock
         model.islandRetracted = closingPadlock
         let gates = NotchLockScreenModel.Gates(
@@ -195,33 +221,52 @@ final class NotchLockScreenService {
         if closingPadlock {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                 guard let self, self.presentationGeneration == generation, self.space != nil else { return }
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                withAnimation(VorssaintMotion.openSpring) {
                     self.model.islandRetracted = false
                 }
             }
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.presentationGeneration == generation, self.space != nil else { return }
-                withAnimation(.smooth(duration: 0.25)) {
+                withAnimation(VorssaintMotion.microSpring) {
                     self.model.padlockOpen = false
                 }
             }
             padlockWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
         }
         for panel in panels {
             panel.alphaValue = 0
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.25
+                context.duration = 0.24
+                context.timingFunction = VorssaintMotion.smoothTiming
                 panel.animator().alphaValue = 1
             }
         }
         playbackSubscription = NotchMusicService.shared.$playback
             .receive(on: DispatchQueue.main)
             .sink { [weak self] playback in
-                guard let self, playback?.isPlaying == true, !self.model.playedWhileLocked else { return }
-                self.model.playedWhileLocked = true
+                guard let self else { return }
+                let nowPlaying = playback?.isPlaying == true
+                let trackID = playback.map(NotchMusicIdentity.init)
+                if nowPlaying, !self.model.playedWhileLocked {
+                    self.model.playedWhileLocked = true
+                }
+                // If the user dismissed the compact player via its hover `×`,
+                // bring it right back when playback resumes (e.g. keyboard Play)
+                // or a new playing track begins.
+                if self.model.playerDismissed, nowPlaying,
+                   (!self.lastObservedPlaying || trackID != self.lastObservedTrackID) {
+                    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                    withAnimation(VorssaintMotion.spring(VorssaintMotion.expandSpring, reduced: reduceMotion)) {
+                        self.model.playerDismissed = false
+                    }
+                }
+                self.lastObservedPlaying = nowPlaying
+                self.lastObservedTrackID = trackID
+                self.syncLockScreenWakeAssertion()
             }
+        startEarlyUnlockWatch()
         // A display attached or rearranged while locked moves the clock, the
         // login controls and the camera; the scene and the padlock follow.
         screenObserver = NotificationCenter.default.addObserver(
@@ -235,19 +280,23 @@ final class NotchLockScreenService {
 
     private func transitionToScreenSaver() {
         sceneWork?.cancel(); sceneWork = nil
+        dismissArtExpandImmediately()
+        dismissLevelFeedbackImmediately()
         guard !scene.isEmpty else { return }
         let retiring = scene
-        let space = space
+        let targetSpace = sceneSpace ?? space
         scene = []
         retiring.forEach { panel in
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.20
+                context.timingFunction = VorssaintMotion.smoothTiming
                 panel.animator().alphaValue = 0
             }, completionHandler: {
                 panel.orderOut(nil)
-                space?.remove(panel)
+                targetSpace?.remove(panel)
             })
         }
+        sceneSpace?.setVisible(false)
         NotchDownloadService.shared.stop()
         NotchCalendarService.shared.stop()
         AgentUsageService.shared.pause()
@@ -277,12 +326,22 @@ final class NotchLockScreenService {
         let generation = presentationGeneration
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.presentationGeneration == generation,
-                  let space = self.space, !self.isScreenSaver else { return }
+                  let space = self.space, self.wasLocked, !self.isScreenSaver else { return }
             self.sceneWork = nil
             self.showScene(in: space, frames: frames, gates: gates)
         }
         sceneWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func ensureSceneSpace() -> NotchOverlaySpace? {
+        if let sceneSpace {
+            sceneSpace.setVisible(true)
+            return sceneSpace
+        }
+        let created = NotchOverlaySpace(absoluteLevel: NotchLockScreenSupport.spaceLevel, initiallyVisible: true)
+        sceneSpace = created
+        return created ?? space
     }
 
     private func showScene(in space: NotchOverlaySpace, frames: Frames, gates: NotchLockScreenModel.Gates) {
@@ -295,18 +354,396 @@ final class NotchLockScreenService {
             newScene.append(Self.makePanel(frame: frame, content: NotchLockScreenActivities(model: model, size: frame.size)))
         }
         guard !newScene.isEmpty else { return }
+        let targetSpace = ensureSceneSpace() ?? space
         startSources(gates)
         for panel in newScene {
-            space.add(panel)
+            targetSpace.add(panel)
             panel.alphaValue = 0
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.25
+                context.duration = 0.26
+                context.timingFunction = VorssaintMotion.smoothTiming
                 panel.animator().alphaValue = 1
             }
         }
         self.scene = newScene
         self.shownFrames = frames
+    }
+
+    private func setArtworkExpanded(_ expanded: Bool) {
+        artExpandDismissWork?.cancel()
+        artExpandDismissWork = nil
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if expanded {
+            guard let space, !isScreenSaver else { model.resetPresentation(); return }
+            let main = CGMainDisplayID()
+            guard let screenFrame = (NSScreen.screens.first(where: { $0.notchDisplayID == main }) ?? NSScreen.screens.first)?.frame else {
+                model.resetPresentation(); return
+            }
+            if let existing = artExpandPanel {
+                existing.alphaValue = 1
+                existing.orderFrontRegardless()
+            } else {
+                let panel = Self.makePanel(
+                    frame: screenFrame,
+                    interactive: true,
+                    content: NotchLockScreenArtExpandView(model: model, size: screenFrame.size)
+                )
+                (ensureSceneSpace() ?? space).add(panel)
+                panel.alphaValue = 1
+                panel.orderFrontRegardless()
+                artExpandPanel = panel
+            }
+            // Keep the top notch padlock + equalizer and any active level HUD
+            // above the full-screen backdrop.
+            island?.orderFrontRegardless()
+            levelPanel?.orderFrontRegardless()
+            syncLockScreenWakeAssertion()
+            for panel in scene {
+                panel.ignoresMouseEvents = true
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = reduceMotion ? 0 : 0.24
+                    context.timingFunction = VorssaintMotion.smoothTiming
+                    panel.animator().alphaValue = 0
+                }
+            }
+        } else {
+            releaseLockScreenWakeAssertion()
+            for (index, panel) in scene.enumerated() {
+                // Player panel is first when gates.music is true; keep row click-through.
+                if index == 0, model.gates.music { panel.ignoresMouseEvents = false }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = reduceMotion ? 0 : 0.30
+                    context.timingFunction = VorssaintMotion.smoothTiming
+                    panel.animator().alphaValue = 1
+                }
+            }
+            guard let panel = artExpandPanel else { return }
+            let delay: TimeInterval = reduceMotion ? 0 : 0.44
+            let generation = presentationGeneration
+            let work = DispatchWorkItem { [weak self, weak panel] in
+                guard let self, self.presentationGeneration == generation,
+                      let panel, self.artExpandPanel === panel, !self.model.artworkExpanded else { return }
+                self.artExpandDismissWork = nil
+                self.artExpandPanel = nil
+                panel.orderOut(nil)
+                (self.sceneSpace ?? self.space)?.remove(panel)
+                Task { @MainActor in NotchLyricsStore.shared.hide() }
+            }
+            artExpandDismissWork = work
+            if delay > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            } else {
+                work.perform()
+            }
+        }
+    }
+
+    /// Keeps the display awake past macOS's 10-second lock-screen blanking
+    /// timeout while the user is enjoying the expanded music/lyrics view.
+    /// Released immediately on collapse, pause, unlock, or screen saver.
+    private func syncLockScreenWakeAssertion() {
+        let shouldHold = space != nil && !isScreenSaver && model.artworkExpanded
+            && NotchMusicService.shared.playback?.isPlaying == true
+        if shouldHold {
+            if displayWakeAssertion == 0 {
+                var id: IOPMAssertionID = 0
+                let result = IOPMAssertionCreateWithName(
+                    kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                    IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                    "Vorssaint Lock Screen Music View" as CFString,
+                    &id
+                )
+                if result == kIOReturnSuccess { displayWakeAssertion = id }
+            }
+            if displayWakeTimer == nil {
+                declareLockScreenDisplayActivity()
+                let timer = Timer.scheduledTimer(withTimeInterval: 7.0, repeats: true) { [weak self] _ in
+                    self?.declareLockScreenDisplayActivity()
+                }
+                timer.tolerance = 1.0
+                displayWakeTimer = timer
+            }
+        } else {
+            releaseLockScreenWakeAssertion()
+        }
+    }
+
+    private func declareLockScreenDisplayActivity() {
+        var activityID: IOPMAssertionID = 0
+        _ = IOPMAssertionDeclareUserActivity(
+            "Vorssaint Lock Screen Music View" as CFString,
+            kIOPMUserActiveLocal,
+            &activityID
+        )
+    }
+
+    private func releaseLockScreenWakeAssertion() {
+        displayWakeTimer?.invalidate()
+        displayWakeTimer = nil
+        if displayWakeAssertion != 0 {
+            IOPMAssertionRelease(displayWakeAssertion)
+            displayWakeAssertion = 0
+        }
+    }
+
+    /// Presents Vorssaint's Volume, Brightness, or Keyboard Backlight HUD
+    /// directly inside the lock screen's level-400 Space so macOS's stock HUD
+    /// never appears over the lock screen clock.
+    @discardableResult
+    func showLevelFeedback(_ notice: NotchNotice) -> Bool {
+        guard let space, !isScreenSaver else { return false }
+        let geometry = NotchService.shared.geometry
+        let isNotched = geometry.isNotched
+            && NSScreen.screens.contains(where: { $0.frame == geometry.screen && $0.safeAreaInsets.top > 0 })
+        let bleed: CGFloat = isNotched ? NotchLockScreenLayout.islandTopBleed : 0
+        let islandWidth = shownFrames.island?.frame.width ?? 0
+        let cameraWidth = shownFrames.island?.cameraWidth ?? geometry.bareCutout.width
+        let cameraHeight = geometry.bareCutout.height
+        let expandedHeight = geometry.underNotchLevelSize.height
+        // Add the shoulder growth delta so the vertical body sides and padlock/
+        // equalizer wings stay at the exact same screen X coordinates as `island`.
+        let shoulderDelta = max(0, NotchLayout.shoulder(height: expandedHeight) - NotchLayout.shoulder(height: cameraHeight))
+        let hudSize = isNotched
+            ? CGSize(width: max(geometry.underNotchLevelSize.width, islandWidth + shoulderDelta * 2),
+                     height: expandedHeight)
+            : geometry.notice
+        let panelFrame: CGRect
+        if isNotched {
+            let x = geometry.screen.midX - hudSize.width / 2
+            let y = geometry.screen.maxY - hudSize.height
+            panelFrame = CGRect(x: x, y: y, width: hudSize.width, height: hudSize.height + bleed)
+        } else {
+            let x = (geometry.screen.midX - hudSize.width / 2).rounded()
+            let y = geometry.screen.maxY - max(4, geometry.floatingDrop) - hudSize.height
+            panelFrame = CGRect(x: x, y: y, width: hudSize.width, height: hudSize.height)
+        }
+
+        levelPanelHideWork?.cancel()
+        levelPanelHideWork = nil
+        levelDismissWork?.cancel()
+        levelDismissWork = nil
+
+        let newlyCreated = levelPanel == nil
+        if levelPanel == nil {
+            let panel = Self.makePanel(
+                frame: panelFrame,
+                interactive: false,
+                content: NotchLockScreenLevelHUD(
+                    model: model,
+                    geometry: geometry,
+                    width: hudSize.width,
+                    cameraWidth: cameraWidth,
+                    bleed: bleed
+                )
+            )
+            space.add(panel)
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
+            panel.contentView?.layoutSubtreeIfNeeded()
+            levelPanel = panel
+        } else if let panel = levelPanel {
+            if panel.frame != panelFrame { panel.setFrame(panelFrame, display: false) }
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
+        }
+        // Hide the resting padlock panel while the unified HUD panel owns the
+        // notch so its narrower-shoulder corners can never poke out behind.
+        if isNotched { island?.alphaValue = 0 }
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let applyNotice = { [weak self] in
+            guard let self else { return }
+            withAnimation(VorssaintMotion.spring(VorssaintMotion.openSpring, reduced: reduceMotion)) {
+                self.model.levelNotice = notice
+            }
+        }
+        if newlyCreated && !reduceMotion {
+            DispatchQueue.main.async(execute: applyNotice)
+        } else {
+            applyNotice()
+        }
+
+        let generation = presentationGeneration
+        let dismiss = DispatchWorkItem { [weak self] in
+            guard let self, self.presentationGeneration == generation else { return }
+            self.levelDismissWork = nil
+            let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            withAnimation(VorssaintMotion.spring(VorssaintMotion.closeSpring, reduced: reduce)) {
+                self.model.levelNotice = nil
+            }
+            let hideDelay: TimeInterval = reduce ? 0 : 0.36
+            let hide = DispatchWorkItem { [weak self] in
+                guard let self, self.presentationGeneration == generation, self.model.levelNotice == nil else { return }
+                self.levelPanelHideWork = nil
+                self.island?.alphaValue = 1
+                if let panel = self.levelPanel {
+                    self.levelPanel = nil
+                    panel.alphaValue = 0
+                    panel.orderOut(nil)
+                    self.space?.remove(panel)
+                }
+            }
+            self.levelPanelHideWork = hide
+            if hideDelay > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + hideDelay, execute: hide)
+            } else {
+                hide.perform()
+            }
+        }
+        levelDismissWork = dismiss
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: dismiss)
+        return true
+    }
+
+    private func dismissLevelFeedbackImmediately() {
+        levelDismissWork?.cancel()
+        levelDismissWork = nil
+        levelPanelHideWork?.cancel()
+        levelPanelHideWork = nil
+        model.levelNotice = nil
+        island?.alphaValue = 1
+        guard let panel = levelPanel else { return }
+        levelPanel = nil
+        panel.alphaValue = 0
+        panel.orderOut(nil)
+        space?.remove(panel)
+    }
+
+    /// Detects lock-screen unlock at the very start of macOS's unlock dissolve
+    /// (watching `CGSSessionScreenIsLocked`, `loginwindow`'s lock-screen window
+    /// alpha/presence at 30Hz, active Space change, and foreground app change)
+    /// and atomically hides `sceneSpace` via `CGSHideSpaces` so the widget
+    /// never ghosts over the unlocked desktop for even a single frame.
+    private func startEarlyUnlockWatch() {
+        stopEarlyUnlockWatch()
+        sawLoginWindowOnScreen = Self.isLoginWindowFullScreenOpaque()
+
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            guard let self, self.space != nil, !self.isScreenSaver else { return }
+            if let dict = CGSessionCopyCurrentDictionary() as? [String: Any],
+               let locked = dict["CGSSessionScreenIsLocked"] as? Bool, !locked {
+                self.dismissSceneForUnlock()
+                return
+            }
+            let loginOpaque = Self.isLoginWindowFullScreenOpaque()
+            if loginOpaque {
+                self.sawLoginWindowOnScreen = true
+            } else if self.sawLoginWindowOnScreen {
+                // loginwindow's lock surface just began dissolving or vanished.
+                self.dismissSceneForUnlock()
+            }
+        }
+        timer.tolerance = 0.008
+        RunLoop.main.add(timer, forMode: .common)
+        unlockWatchTimer = timer
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        unlockAppObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, self.space != nil, !self.isScreenSaver else { return }
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.bundleIdentifier != "com.apple.loginwindow" else { return }
+            self.dismissSceneForUnlock()
+        }
+        unlockSpaceObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.space != nil, !self.isScreenSaver else { return }
+            if !Self.isLoginWindowFullScreenOpaque() {
+                self.dismissSceneForUnlock()
+            }
+        }
+    }
+
+    private static func isLoginWindowFullScreenOpaque() -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let mainHeight = NSScreen.screens.first?.frame.height ?? 600
+        for info in list {
+            guard let owner = info[kCGWindowOwnerName as String] as? String,
+                  owner == "loginwindow" else { continue }
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            guard layer >= 200 else { continue }
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            guard alpha >= 0.99 else { continue }
+            if let bounds = info[kCGWindowBounds as String] as? [String: Any],
+               let h = (bounds["Height"] as? NSNumber)?.doubleValue,
+               h >= Double(mainHeight) * 0.7 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func stopEarlyUnlockWatch() {
+        unlockWatchTimer?.invalidate()
+        unlockWatchTimer = nil
+        sawLoginWindowOnScreen = false
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        if let unlockAppObserver {
+            workspaceCenter.removeObserver(unlockAppObserver)
+            self.unlockAppObserver = nil
+        }
+        if let unlockSpaceObserver {
+            workspaceCenter.removeObserver(unlockSpaceObserver)
+            self.unlockSpaceObserver = nil
+        }
+    }
+
+    private func dismissSceneForUnlock() {
+        stopEarlyUnlockWatch()
+        sceneWork?.cancel(); sceneWork = nil
+        releaseLockScreenWakeAssertion()
+        artExpandDismissWork?.cancel(); artExpandDismissWork = nil
+        levelDismissWork?.cancel(); levelDismissWork = nil
+        levelPanelHideWork?.cancel(); levelPanelHideWork = nil
+        // Hide the entire scene Space in one atomic WindowServer call first!
+        sceneSpace?.setVisible(false)
+        let retiringScene = scene + [artExpandPanel].compactMap { $0 }
+        let retiringLevel = levelPanel
+        scene = []
+        artExpandPanel = nil
+        levelPanel = nil
+        if model.artworkExpanded || model.lyricsExpanded || model.levelNotice != nil {
+            model.resetPresentation()
+            NotchLyricsStore.shared.hide()
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for panel in retiringScene {
+            panel.alphaValue = 0
+            panel.orderOut(nil)
+            (sceneSpace ?? space)?.remove(panel)
+        }
+        if let retiringLevel {
+            retiringLevel.alphaValue = 0
+            retiringLevel.orderOut(nil)
+            space?.remove(retiringLevel)
+        }
+        CATransaction.commit()
+        CATransaction.flush()
+    }
+
+    private func dismissArtExpandImmediately() {
+        releaseLockScreenWakeAssertion()
+        artExpandDismissWork?.cancel()
+        artExpandDismissWork = nil
+        if model.artworkExpanded || model.lyricsExpanded {
+            model.resetPresentation()
+            Task { @MainActor in NotchLyricsStore.shared.hide() }
+        }
+        guard let panel = artExpandPanel else { return }
+        artExpandPanel = nil
+        panel.alphaValue = 0
+        panel.orderOut(nil)
+        (sceneSpace ?? space)?.remove(panel)
     }
 
     private func startSources(_ gates: NotchLockScreenModel.Gates) {
@@ -320,6 +757,7 @@ final class NotchLockScreenService {
     }
 
     private func hide(unlocking: Bool, stopsSources: Bool) {
+        stopEarlyUnlockWatch()
         sceneWork?.cancel(); sceneWork = nil
         if stopsSources {
             if !scene.isEmpty {
@@ -338,37 +776,66 @@ final class NotchLockScreenService {
         guard let space else { return }
         presentationGeneration += 1
         let generation = presentationGeneration
-        let scene = scene, island = island
+        let scene = scene, island = island, artExpand = artExpandPanel, level = levelPanel
+        let retiringSceneSpace = sceneSpace
+        releaseLockScreenWakeAssertion()
+        artExpandDismissWork?.cancel()
+        artExpandDismissWork = nil
+        levelDismissWork?.cancel()
+        levelDismissWork = nil
+        levelPanelHideWork?.cancel()
+        levelPanelHideWork = nil
+        if model.artworkExpanded || model.lyricsExpanded || model.levelNotice != nil || model.playerDismissed {
+            model.resetPresentation(resetDismissal: true)
+            NotchLyricsStore.shared.hide()
+        }
         self.scene = []
+        self.artExpandPanel = nil
+        self.levelPanel = nil
         self.island = nil
         self.space = nil
-        guard unlocking else {
-            (scene + [island].compactMap { $0 }).forEach { $0.orderOut(nil); space.remove($0) }
+        self.sceneSpace = nil
+        // Immediately hide the scene Space atomically, then remove and flush
+        // the song widget, expanded artwork, level HUD, and activity row so
+        // they never ghost over the unlocked desktop for even a single frame.
+        retiringSceneSpace?.setVisible(false)
+        let retiringScene = scene + [artExpand].compactMap { $0 }
+        let retiringAll = retiringScene + [level].compactMap { $0 }
+        if !retiringAll.isEmpty {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            retiringScene.forEach {
+                $0.alphaValue = 0
+                $0.orderOut(nil)
+                (retiringSceneSpace ?? space).remove($0)
+            }
+            if let level {
+                level.alphaValue = 0
+                level.orderOut(nil)
+                space.remove(level)
+            }
+            CATransaction.commit()
+            CATransaction.flush()
+        }
+        retiringSceneSpace?.close()
+        guard unlocking, let island else {
+            island?.orderOut(nil)
+            if let island { space.remove(island) }
             recycle(space)
             return
         }
-        // The lock screen is gone as the unlock is announced. The padlock opens
-        // smoothly, then the island smoothly retracts its wings into the camera notch.
-        var remaining = scene.count + (island == nil ? 0 : 1)
-        guard remaining > 0 else { recycle(space); return }
-        let finished = { [weak self] in
-            remaining -= 1
-            if remaining == 0 { self?.recycle(space) }
+        withAnimation(VorssaintMotion.microSpring) {
+            model.padlockOpen = true
         }
-        scene.forEach { panel in
-            Self.fadeOut(panel, after: 0) { space.remove(panel); finished() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            guard let self, self.presentationGeneration == generation, self.space == nil else { return }
+            withAnimation(VorssaintMotion.closeSpring) {
+                self.model.islandRetracted = true
+            }
         }
-        if let island {
-            withAnimation(.smooth(duration: 0.25)) {
-                model.padlockOpen = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                guard let self, self.presentationGeneration == generation, self.space == nil else { return }
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-                    self.model.islandRetracted = true
-                }
-            }
-            Self.fadeOut(island, after: 0.40) { space.remove(island); finished() }
+        Self.fadeOut(island, after: 0.36) { [weak self] in
+            space.remove(island)
+            self?.recycle(space)
         }
     }
 
@@ -382,6 +849,7 @@ final class NotchLockScreenService {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.20
+                context.timingFunction = VorssaintMotion.smoothTiming
                 panel.animator().alphaValue = 0
             }, completionHandler: {
                 panel.orderOut(nil)
@@ -402,7 +870,10 @@ final class NotchLockScreenService {
         panel.animationBehavior = .none
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.level = NotchPanel.normalLevel
-        panel.collectionBehavior = NotchPanel.overlayCollectionBehavior
+        // Keep lock-screen panels bound exclusively to their level-400 overlay
+        // Space (never `.canJoinAllSpaces`), so they cannot leak onto desktop
+        // Spaces during unlock transitions.
+        panel.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenAuxiliary]
         // Only the player's pane takes clicks, where it draws. Left unset, a
         // window lets clicks through its clear pixels, so the room around the
         // pane and a player with no song pass them to the lock screen beneath.

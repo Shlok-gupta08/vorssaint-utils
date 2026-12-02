@@ -2731,9 +2731,9 @@ struct NotchSessionState {
 /// settles; shrinking, it pulls up ahead of narrowing and never passes its
 /// target, which for a resting island is the camera it hugs.
 enum NotchMotion {
-    /// Departing content has faded out by 0.16 s; the view then swaps it for
-    /// the next content, which fades in once the swap is on screen.
-    static let departureHidden: TimeInterval = 0.2
+    /// Departing content has faded out by 0.20 s; the view then swaps it for
+    /// the next content, which fades in smoothly once the swap is on screen.
+    static let departureHidden: TimeInterval = 0.20
 
     struct Spring: Equatable {
         /// Perceptual duration and bounce, as SwiftUI and Core Animation define them.
@@ -2766,10 +2766,10 @@ enum NotchMotion {
         }
     }
 
-    static let growingWidth = Spring(duration: 0.44, bounce: 0.25)
-    static let growingHeight = Spring(duration: 0.38, bounce: 0.22)
-    static let shrinkingWidth = Spring(duration: 0.30, bounce: 0)
-    static let shrinkingHeight = Spring(duration: 0.26, bounce: 0)
+    static let growingWidth = Spring(duration: 0.44, bounce: 0.22)
+    static let growingHeight = Spring(duration: 0.39, bounce: 0.20)
+    static let shrinkingWidth = Spring(duration: 0.34, bounce: 0)
+    static let shrinkingHeight = Spring(duration: 0.30, bounce: 0)
     /// The farthest a side may pass its target. The display always keeps at
     /// least this much free around the island and its floating controls.
     static let overshootLimit: CGFloat = 12
@@ -2806,28 +2806,70 @@ enum NotchMotion {
     /// When every side that moves first comes within 1% of its travel from
     /// its target: the island has arrived, though it may still swing.
     static func arrivalTime(from: CGSize, to: CGSize) -> TimeInterval {
-        let sides = [(from.width, to.width, true), (from.height, to.height, false)].filter { $0.0 != $0.1 }
-        let step = 1.0 / 240
-        var time = step
-        while time < 2, !sides.allSatisfy({ spring(from: $0.0, to: $0.1, width: $0.2).progress(at: time) >= 0.99 }) {
-            time += step
+        let widthMoves = from.width != to.width
+        let heightMoves = from.height != to.height
+        guard widthMoves || heightMoves else { return 0 }
+        let widthSpring = widthMoves ? spring(from: from.width, to: to.width, width: true) : nil
+        let heightSpring = heightMoves ? spring(from: from.height, to: to.height, width: false) : nil
+        func arrived(at time: TimeInterval) -> Bool {
+            (widthSpring?.progress(at: time) ?? 1) >= 0.99 && (heightSpring?.progress(at: time) ?? 1) >= 0.99
         }
-        return sides.isEmpty ? 0 : time
+        // Coarse scan at 60Hz, then refine at 240Hz — cuts main-thread trig calls ~4x.
+        let coarse = 1.0 / 60
+        var t = coarse
+        while t < 2, !arrived(at: t) { t += coarse }
+        let fine = 1.0 / 240
+        var refined = max(fine, t - coarse)
+        while refined < t, !arrived(at: refined) { refined += fine }
+        return refined
     }
 
     /// When both sides stay within `settledDistance` of their targets for good.
     static func settlingTime(from: CGSize, to: CGSize) -> TimeInterval {
-        let step = 1.0 / 240
-        var settled = step
-        var time = step
-        while time < 2 {
-            let size = size(at: time, from: from, to: to)
-            if abs(size.width - to.width) > settledDistance || abs(size.height - to.height) > settledDistance {
-                settled = time + step
-            }
-            time += step
+        guard from != to else { return 1.0 / 240 }
+        let widthSpring = from.width != to.width ? spring(from: from.width, to: to.width, width: true) : nil
+        let heightSpring = from.height != to.height ? spring(from: from.height, to: to.height, width: false) : nil
+        let dw = to.width - from.width
+        let dh = to.height - from.height
+        func unsettled(at time: TimeInterval) -> Bool {
+            if let ws = widthSpring, abs(dw * CGFloat(1 - ws.progress(at: time))) > settledDistance { return true }
+            if let hs = heightSpring, abs(dh * CGFloat(1 - hs.progress(at: time))) > settledDistance { return true }
+            return false
+        }
+        // Scan backward from upper bound at 60Hz, then refine forward at 240Hz.
+        let coarse = 1.0 / 60
+        var lastCoarse: TimeInterval = 0
+        var t = 1.6
+        while t > 0 {
+            if unsettled(at: t) { lastCoarse = t; break }
+            t -= coarse
+        }
+        let fine = 1.0 / 240
+        var settled = fine
+        var probe = max(fine, lastCoarse)
+        let limit = min(2.0, lastCoarse + coarse)
+        while probe <= limit {
+            if unsettled(at: probe) { settled = probe + fine }
+            probe += fine
         }
         return settled
+    }
+
+    /// Momentum-preserving keyframes sampled from live spring channels so
+    /// mid-flight reversals carry real velocity instead of stopping dead.
+    static func frames(width: NotchSpringChannel, height: NotchSpringChannel)
+        -> (sizes: [CGSize], keyTimes: [Double], duration: TimeInterval) {
+        let target = CGSize(width: width.target, height: height.target)
+        let duration = max(1.0 / 120, max(width.settlingTime, height.settlingTime))
+        let count = max(1, Int((duration * 120).rounded(.up)))
+        let keyTimes = (0...count).map { Double($0) / Double(count) }
+        let sizes = keyTimes.map { fraction -> CGSize in
+            if fraction == 1 { return target }
+            let time = duration * fraction
+            return CGSize(width: max(0, width.sample(at: time).value),
+                          height: max(0, height.sample(at: time).value))
+        }
+        return (sizes, keyTimes, duration)
     }
 
     /// Sizes at a steady rate, ending exactly at `to`, and where each falls
@@ -3071,11 +3113,26 @@ struct NotchSpringChannel {
     }
 
     var settlingTime: TimeInterval {
+        guard from != target || abs(initialVelocity) > 1 else { return 0 }
+        let coarse = 1.0 / 60
+        var lastCoarse: TimeInterval = 0
+        var t = 2.0
+        while t > 0 {
+            let pose = sample(at: t)
+            if abs(pose.value - target) > 0.1 || abs(pose.velocity) > 1 {
+                lastCoarse = t
+                break
+            }
+            t -= coarse
+        }
+        let fine = 1.0 / 240
         var last: TimeInterval = 0
-        for step in 0...480 {
-            let time = Double(step) / 240
-            let pose = sample(at: time)
-            if abs(pose.value - target) > 0.1 || abs(pose.velocity) > 1 { last = time + 1 / 240 }
+        var probe = max(0, lastCoarse)
+        let limit = min(2.0, lastCoarse + coarse)
+        while probe <= limit {
+            let pose = sample(at: probe)
+            if abs(pose.value - target) > 0.1 || abs(pose.velocity) > 1 { last = probe + fine }
+            probe += fine
         }
         return last
     }

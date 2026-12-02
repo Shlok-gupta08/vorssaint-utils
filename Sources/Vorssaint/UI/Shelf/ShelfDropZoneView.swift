@@ -71,8 +71,8 @@ private struct ShelfPill: View {
         .onHover { hovered = $0 }
         .onTapGesture { shelf.expandDocked() }
         .help(l10n.s.shelfOpenNow)
-        .animation(.easeOut(duration: 0.13), value: targeted)
-        .animation(.easeOut(duration: 0.15), value: shelf.dockedJustCaught)
+        .animation(VorssaintMotion.hoverSpring, value: targeted)
+        .animation(VorssaintMotion.microSpring, value: shelf.dockedJustCaught)
         .padding(8)
 
     }

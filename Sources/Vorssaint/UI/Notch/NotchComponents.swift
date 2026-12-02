@@ -27,9 +27,9 @@ struct NotchButtonStyle: ButtonStyle {
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
             .scaleEffect(reduceMotion || !lifts ? 1
                          : configuration.isPressed ? 0.965 : (active ? 1.022 : 1))
-            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.7),
+            .animation(VorssaintMotion.spring(VorssaintMotion.pressSpring, reduced: reduceMotion),
                        value: configuration.isPressed)
-            .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.75), value: hovered)
+            .animation(VorssaintMotion.spring(VorssaintMotion.hoverSpring, reduced: reduceMotion), value: hovered)
             .onHover { hovered = $0 }
     }
 }
@@ -72,7 +72,7 @@ struct NotchMeter: View {
         // Retarget the visible fill itself, preserving velocity through key
         // repeats. Presentation geometry intentionally disables animations;
         // this small, local readout opts back in without moving the island.
-        .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: fraction)
+        .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: fraction)
         .transaction { $0.disablesAnimations = false }
         .accessibilityHidden(true)
     }
@@ -104,7 +104,7 @@ struct NotchRollingDigits: ViewModifier {
     func body(content: Content) -> some View {
         content
             .contentTransition(.numericText(countsDown: countsDown))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.3),
+            .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion),
                        value: NotchTimerSupport.rollingValue(value, everySecond: everySecond))
     }
 }
@@ -122,7 +122,7 @@ struct NotchIconButton: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(selected ? .white : .white.opacity(0.55))
                 .contentTransition(.symbolEffect(.replace))
-                .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: symbol)
+                .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: symbol)
                 .frame(width: 28, height: 28)
                 .background(.white.opacity(selected ? 0.12 : 0),
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -250,7 +250,7 @@ struct NotchRail<Item: Identifiable, Content: View>: View {
                 }
                 .onChange(of: targetColumn) { _, target in
                     guard let target else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    withAnimation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion)) {
                         proxy.scrollTo(target, anchor: .center)
                     }
                 }

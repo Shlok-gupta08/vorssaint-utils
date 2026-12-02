@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vorssaint
 
 import Foundation
+import QuartzCore
 import SwiftUI
 
 extension NotchScreenRefreshContract.Scheduler {
@@ -33,6 +34,7 @@ enum NotchLockLifecycleTests {
         func remove(_ panel: NotchLockScreenPanel) { removals += 1 }
     }
     final class NotchLockScreenPanel {
+        var alphaValue: CGFloat = 1
         var hidden = false
         func orderOut(_ sender: Any?) { hidden = true }
     }
@@ -42,22 +44,44 @@ enum NotchLockLifecycleTests {
         func stop() { stops += 1 }
         func pause() { stops += 1 }
     }
+    final class LyricsStub {
+        static let shared = LyricsStub()
+        var hides = 0
+        func hide() { hides += 1 }
+    }
     typealias NotchDownloadService = Source
     typealias NotchCalendarService = Source
     typealias NotchMusicService = Source
+    typealias NotchLyricsStore = LyricsStub
     typealias AgentUsageService = Source
     struct NotchLockScreenModel {
         struct Gates {}
         var padlockOpen = false
         var islandRetracted = false
         var playedWhileLocked = false
+        var artworkExpanded = false
+        var lyricsExpanded = false
+        var playerDismissed = false
+        var levelNotice: Bool?
+        mutating func resetPresentation(resetDismissal: Bool = false) {
+            artworkExpanded = false
+            lyricsExpanded = false
+            levelNotice = nil
+            if resetDismissal { playerDismissed = false }
+        }
     }
     class State {
         struct Frames {}
         var model = NotchLockScreenModel()
         var scene: [NotchLockScreenPanel] = []
+        var artExpandPanel: NotchLockScreenPanel?
+        var artExpandDismissWork: DispatchWorkItem?
+        var levelPanel: NotchLockScreenPanel?
+        var levelDismissWork: DispatchWorkItem?
+        var levelPanelHideWork: DispatchWorkItem?
         var island: NotchLockScreenPanel?
         var space: NotchOverlaySpace?
+        var sceneSpace: NotchOverlaySpace?
         var cachedSpace: NotchOverlaySpace?
         var preparationWork: DispatchWorkItem?
         var sceneWork: DispatchWorkItem?
@@ -68,6 +92,10 @@ enum NotchLockLifecycleTests {
         var wasLocked = false
         var isScreenSaver = false
         var shownScenes = 0
+        var wakeAssertionReleases = 0
+        var earlyUnlockStops = 0
+        func stopEarlyUnlockWatch() { earlyUnlockStops += 1 }
+        func releaseLockScreenWakeAssertion() { wakeAssertionReleases += 1 }
         func showScene(in space: NotchOverlaySpace, frames: Frames, gates: NotchLockScreenModel.Gates) {
             shownScenes += 1
             scene = [NotchLockScreenPanel()]
@@ -104,21 +132,31 @@ enum NotchLockLifecycleTests {
 
         service.space = prepared
         service.cachedSpace = nil
+        service.wasLocked = true
         service.presentationGeneration += 1
         service.scheduleScene(frames: .init(), gates: .init())
         DispatchQueue.main.advance(0.36)
         suite.expect(service.shownScenes == 1, "a settled lock screen still displays its activity and media panels")
+        let widget = service.scene.first!
+        let expandedArt = NotchLockScreenPanel()
+        service.artExpandPanel = expandedArt
+        service.model.artworkExpanded = true
+        service.model.lyricsExpanded = true
         let island = NotchLockScreenPanel()
         service.island = island
+        service.wasLocked = false
         service.hide(unlocking: true, stopsSources: false)
+        suite.expect(widget.hidden && expandedArt.hidden && !service.model.artworkExpanded && !service.model.lyricsExpanded,
+                     "unlocking immediately removes the song widget and expanded artwork without flashing over the desktop")
         let relock = NotchOverlaySpace(absoluteLevel: 400, initiallyVisible: true)!
         service.space = relock
+        service.wasLocked = true
         service.presentationGeneration += 1
         service.model.islandRetracted = false
         DispatchQueue.main.advance(0.7)
         suite.expect(!service.model.islandRetracted && service.space === relock,
                      "an old unlock callback cannot retract a newer lock presentation")
-        suite.expect(service.cachedSpace === prepared && prepared?.removals == 2 && Source.shared.stops == 0,
+        suite.expect(service.cachedSpace === prepared && prepared?.removals == 3 && Source.shared.stops == 0 && LyricsStub.shared.hides == 1,
                      "retiring panels leave the reusable Space without stopping sources taken over by the desktop")
         service.hide(unlocking: false, stopsSources: false)
         suite.expect(relock.closed, "the cache retains at most one Space after an interrupted unlock")

@@ -274,7 +274,7 @@ struct NotchAudioControls: View {
                 .font(.system(size: 12, weight: .semibold))
                 .monospacedDigit()
                 .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: level)
+                .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: level)
         }
     }
 
@@ -293,7 +293,7 @@ struct NotchAudioControls: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(mixer.systemOutputMuted == true ? Color.red : Color.white)
                 .contentTransition(.symbolEffect(.replace))
-                .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: mixer.systemOutputMuted)
+                .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: mixer.systemOutputMuted)
                 .frame(width: 18, height: 18)
                 .contentShape(Rectangle())
         }
@@ -517,7 +517,7 @@ private struct NotchBrightnessControls: View {
                 .font(.system(size: 12, weight: .semibold))
                 .monospacedDigit()
                 .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: display.brightness)
+                .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: display.brightness)
         }
     }
 
@@ -582,7 +582,7 @@ struct NotchActionTile: View {
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 40, height: 40)
                     .background(active ? accent.fill : Color.white.opacity(0.075), in: Circle())
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: symbol)
+                    .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: symbol)
                 label
                     .frame(maxWidth: .infinity)
                     .frame(height: 28, alignment: .top)
@@ -590,7 +590,7 @@ struct NotchActionTile: View {
             .padding(.horizontal, 4)
             .frame(maxWidth: .infinity)
             .frame(height: NotchLayout.shortcutHeight)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: active)
+            .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: active)
             .contentShape(RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(NotchButtonStyle(cornerRadius: 14))
