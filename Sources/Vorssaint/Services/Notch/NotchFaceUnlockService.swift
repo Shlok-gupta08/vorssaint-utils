@@ -49,6 +49,7 @@ final class NotchFaceUnlockService: ObservableObject {
     private var timeoutWork: DispatchWorkItem?
     private var resetStageWork: DispatchWorkItem?
     private var scanGeneration = 0
+    private var scanStartedOnScreenSaver = false
 
     private init() {
         pipeline.onUnlockMatched = { [weak self] score, latencyMs in
@@ -150,17 +151,20 @@ final class NotchFaceUnlockService: ObservableObject {
         pipeline.prewarmModel()
     }
 
-    /// Begins a live sub-1s Face ID unlock scan over the lock screen.
+    /// Begins a Face ID scan over the lock screen or a visible screen saver.
     @discardableResult
     func startUnlockScan() -> Bool {
         reloadStatus()
-        guard isReadyToUnlock, Self.isScreenLocked() else { return false }
-        if case .scanning = stage { return true }
+        guard isReadyToUnlock,
+              let surface = NotchService.shared.faceUnlockSurface,
+              Self.isScreenLocked() || surface == .screenSaver else { return false }
+        if stage.isActive { return true }
 
         let mode = NotchFaceUnlockSupport.mode()
         cancelPendingWork()
         scanGeneration += 1
         let generation = scanGeneration
+        scanStartedOnScreenSaver = surface == .screenSaver
 
         pipeline.beginUnlock(mode: mode)
         updateStage(.scanning(livenessPrompt: mode == .liveness))
@@ -270,13 +274,17 @@ final class NotchFaceUnlockService: ObservableObject {
         // checkmark tick finishes smoothly right as macOS unlocks.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
             guard let self, self.scanGeneration == generation else { return }
-            self.injectStoredPasswordIfLocked()
+            if self.scanStartedOnScreenSaver || NotchService.shared.faceUnlockSurface == .screenSaver {
+                self.dismissScreenSaverAfterMatch(generation: generation)
+            } else {
+                self.injectStoredPasswordIfLocked()
+            }
         }
 
         // Safety fallback: retract if macOS didn't unlock (e.g. wrong password).
         let fallback = DispatchWorkItem { [weak self] in
             guard let self, self.scanGeneration == generation else { return }
-            if Self.isScreenLocked() {
+            if Self.isScreenLocked() || NotchService.shared.faceUnlockSurface == .screenSaver {
                 self.finishUnlockFailure(reason: "Check password")
             } else {
                 self.updateStage(.idle)
@@ -300,6 +308,40 @@ final class NotchFaceUnlockService: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.05, execute: retract)
     }
 
+    private func dismissScreenSaverAfterMatch(generation: Int) {
+        guard AXIsProcessTrusted(), NotchService.shared.faceUnlockSurface != nil else { return }
+        if NotchService.shared.faceUnlockSurface == .screenSaver {
+            // Wake the saver with pointer activity at its current position.
+            // Never send a dismissal key that could land in a password field
+            // or in the foreground app when no password is required.
+            guard let location = CGEvent(source: nil)?.location,
+                  let source = CGEventSource(stateID: .hidSystemState),
+                  let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                      mouseCursorPosition: location, mouseButton: .left) else { return }
+            event.post(tap: .cghidEventTap)
+        }
+        // Allow the saver to yield to loginwindow before typing anything.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.completeScreenSaverMatch(generation: generation, attemptsRemaining: 20)
+        }
+    }
+
+    private func completeScreenSaverMatch(generation: Int, attemptsRemaining: Int) {
+        guard scanGeneration == generation, stage == .matched else { return }
+        let surface = NotchService.shared.faceUnlockSurface
+        if surface == .lockScreen, Self.isScreenLocked() {
+            injectStoredPasswordIfLocked()
+        } else if surface == nil, !Self.isScreenLocked() {
+            updateStage(.idle)
+        } else if attemptsRemaining > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.completeScreenSaverMatch(generation: generation, attemptsRemaining: attemptsRemaining - 1)
+            }
+        } else {
+            finishUnlockFailure(reason: "Try again on the lock screen")
+        }
+    }
+
     private func injectStoredPasswordIfLocked() {
         guard Self.isScreenLocked(), AXIsProcessTrusted(),
               let password = NotchFaceUnlockKeychain.readPassword(), !password.isEmpty else {
@@ -307,12 +349,15 @@ final class NotchFaceUnlockService: ObservableObject {
         }
         let utf16 = Array(password.utf16)
         DispatchQueue.global(qos: .userInteractive).async {
-            guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+            guard Self.isScreenLocked(), let source = CGEventSource(stateID: .hidSystemState) else { return }
             var mutableUnits = utf16
             defer {
                 for i in mutableUnits.indices { mutableUnits[i] = 0 }
             }
             for unit in mutableUnits {
+                // Stop immediately if Touch ID or another method unlocked
+                // while the queued password submission was in flight.
+                guard Self.isScreenLocked() else { return }
                 var char = unit
                 if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true) {
                     down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &char)
@@ -325,6 +370,7 @@ final class NotchFaceUnlockService: ObservableObject {
                 usleep(5_500)
             }
             usleep(30_000)
+            guard Self.isScreenLocked() else { return }
             if let returnDown = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true) {
                 returnDown.post(tap: .cghidEventTap)
             }
@@ -334,7 +380,7 @@ final class NotchFaceUnlockService: ObservableObject {
         }
     }
 
-    static func isScreenLocked() -> Bool {
+    nonisolated static func isScreenLocked() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any],
               let locked = dict["CGSSessionScreenIsLocked"] as? Bool else {
             return false

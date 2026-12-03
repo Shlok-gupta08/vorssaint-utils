@@ -582,6 +582,11 @@ def main():
           + "}\n")
     canvas = "Sources/Vorssaint/Services/Notch/NotchWindowHost.swift"
     lock = "Sources/Vorssaint/Services/Notch/NotchLockScreenService.swift"
+    write("NotchFaceUnlockCompletion.swift", "import Foundation\n"
+          + "extension NotchFaceUnlockCompletionTests { final class Service: State {\n"
+          + declaration("Sources/Vorssaint/Services/Notch/NotchFaceUnlockService.swift",
+                        "    private func completeScreenSaverMatch(").replace("    private ", "    ", 1)
+          + "}\n}\n")
     write("NotchLockLifecycle.swift", "import AppKit\nimport Foundation\nimport SwiftUI\n"
           + "extension NotchLockLifecycleTests { final class Service: State {\n"
           + "".join(declaration(lock, prefix).replace("    private ", "    ", 1) for prefix in [

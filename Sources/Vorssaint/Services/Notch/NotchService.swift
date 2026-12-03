@@ -1338,6 +1338,10 @@ final class NotchService: ObservableObject {
         running && (session.showsLockScreen || session.showsScreenSaver) && NotchLockScreenService.shared.isShowing
     }
 
+    var faceUnlockSurface: NotchFaceUnlockSurface? {
+        running ? session.faceUnlockSurface : nil
+    }
+
     var protectedWindowIDs: Set<CGWindowID> {
         NotchSupport.showsInCaptures() ? [] : islandWindowIDs
     }

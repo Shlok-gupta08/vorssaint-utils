@@ -106,6 +106,8 @@ final class NotchLockScreenService {
 
     func sync(_ session: NotchSessionState) {
         let locking = session.locked && !wasLocked
+        let startingScreenSaver = session.showsScreenSaver && !isScreenSaver
+        let leavingFaceUnlockSurface = !(session.showsLockScreen || session.showsScreenSaver)
         let sleepingNow = session.sleeping || session.displaysSleeping
         let wakingFromSleepOrLid = session.showsLockScreen && wasSleepingOrDisplayOff && !sleepingNow
 
@@ -125,13 +127,15 @@ final class NotchLockScreenService {
         }
         if !session.locked {
             model.playedWhileLocked = false
+        }
+        if leavingFaceUnlockSurface {
             faceUnlockPolicy.handleUnlock()
             stopFaceUnlock(dismissPanel: true)
         }
 
         let lockFeatureEnabled = NotchLockScreenSupport.isEnabled() || NotchFaceUnlockSupport.isEnabled()
         let showLockScreen = session.showsLockScreen && lockFeatureEnabled
-        let showScreenSaver = session.showsScreenSaver && NotchLockScreenSupport.isEnabled()
+        let showScreenSaver = session.showsScreenSaver && lockFeatureEnabled
 
         if showScreenSaver || showLockScreen {
             let enteringScreenSaver = showScreenSaver && !showLockScreen
@@ -150,10 +154,14 @@ final class NotchLockScreenService {
                 syncMusicPersistenceTimer(for: NotchMusicService.shared.playback)
                 syncLockScreenWakeAssertion()
             }
-            if showLockScreen {
-                startFaceUnlockHoverWatch()
-                if wakingFromSleepOrLid,
-                   faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
+            startFaceUnlockHoverWatch()
+            if startingScreenSaver {
+                Task { @MainActor in NotchFaceUnlockService.shared.prewarmModel() }
+                if faceUnlockPolicy.shouldAutoScanOnScreenSaver(autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
+                    triggerFaceUnlock(reason: .screenSaver)
+                }
+            } else if wakingFromSleepOrLid {
+                if faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
                     triggerFaceUnlock(reason: .wake)
                 }
             }
@@ -307,9 +315,7 @@ final class NotchLockScreenService {
                 self.syncLockScreenWakeAssertion()
             }
         startEarlyUnlockWatch()
-        if !screenSaver {
-            startFaceUnlockHoverWatch()
-        }
+        startFaceUnlockHoverWatch()
         let wsCenter = NSWorkspace.shared.notificationCenter
         wakeObserver = wsCenter.addObserver(
             forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -317,7 +323,7 @@ final class NotchLockScreenService {
                 // Re-evaluate wall-clock pause timeout immediately on wake so
                 // tracks paused before sleep never linger on the lock screen.
                 self.syncMusicPersistenceTimer(for: NotchMusicService.shared.playback)
-                if self.wasLocked, !self.isScreenSaver {
+                if self.wasLocked || self.isScreenSaver {
                     self.startFaceUnlockHoverWatch()
                     if self.faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
                         self.triggerFaceUnlock(reason: .wake)
@@ -326,7 +332,7 @@ final class NotchLockScreenService {
             }
         systemWakeObserver = wsCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                guard let self, self.space != nil, self.wasLocked, !self.isScreenSaver else { return }
+                guard let self, self.space != nil, self.wasLocked || self.isScreenSaver else { return }
                 self.startFaceUnlockHoverWatch()
                 if self.faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
                     self.triggerFaceUnlock(reason: .wake)
@@ -717,7 +723,7 @@ final class NotchLockScreenService {
 
     @discardableResult
     func triggerFaceUnlock(reason: NotchFaceUnlockTriggerReason) -> Bool {
-        guard space != nil, wasLocked, !isScreenSaver, NotchFaceUnlockSupport.isEnabled() else { return false }
+        guard space != nil, wasLocked || isScreenSaver, NotchFaceUnlockSupport.isEnabled() else { return false }
         dismissLevelFeedbackImmediately()
         return MainActor.assumeIsolated {
             NotchFaceUnlockService.shared.startUnlockScan()
@@ -836,12 +842,12 @@ final class NotchLockScreenService {
         guard faceUnlockHoverTimer == nil, NotchFaceUnlockSupport.isEnabled() else { return }
         cursorWasInNotchZone = isCursorInNotchTriggerZone()
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            guard let self, self.space != nil, self.wasLocked, !self.isScreenSaver else { return }
+            guard let self, self.space != nil, self.wasLocked || self.isScreenSaver else { return }
             let inside = self.isCursorInNotchTriggerZone()
             if inside && !self.cursorWasInNotchZone {
                 self.cursorWasInNotchZone = true
                 if self.faceUnlockPolicy.shouldScanOnNotchHover(
-                    isLocked: self.wasLocked,
+                    isLocked: self.wasLocked || self.isScreenSaver,
                     stage: self.model.faceUnlockStage
                 ) {
                     self.triggerFaceUnlock(reason: .notchHover)
@@ -940,11 +946,10 @@ final class NotchLockScreenService {
                 self.dismissSceneForUnlock()
                 return
             }
-            // While Face ID is actively submitting the login password, loginwindow's
-            // window list can briefly flicker before `CGSSessionScreenIsLocked` drops.
-            // Wait for the actual unlock so full-screen lyrics never dissolve early
-            // behind loginwindow before the desktop is revealed.
-            if self.artExpandPanel != nil && self.model.faceUnlockStage.isActive {
+            // The saver-to-login transition and Face ID password submission
+            // can briefly hide loginwindow. Keep the scan alive until the
+            // actual session unlock instead of treating that flicker as one.
+            if self.model.faceUnlockStage.isActive {
                 return
             }
             let loginOpaque = Self.isLoginWindowFullScreenOpaque()
@@ -968,6 +973,7 @@ final class NotchLockScreenService {
             guard let self, self.space != nil, !self.isScreenSaver else { return }
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             guard app?.bundleIdentifier != "com.apple.loginwindow" else { return }
+            if self.model.faceUnlockStage.isActive, NotchFaceUnlockService.isScreenLocked() { return }
             self.dismissSceneForUnlock()
         }
         unlockSpaceObserver = workspaceCenter.addObserver(
@@ -976,6 +982,7 @@ final class NotchLockScreenService {
             queue: .main
         ) { [weak self] _ in
             guard let self, self.space != nil, !self.isScreenSaver else { return }
+            if self.model.faceUnlockStage.isActive, NotchFaceUnlockService.isScreenLocked() { return }
             if !Self.isLoginWindowFullScreenOpaque() {
                 self.dismissSceneForUnlock()
             }

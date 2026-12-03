@@ -33,7 +33,7 @@ struct NotchFaceUnlockSettingsCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Convenience Face Unlock")
                             .font(.body.weight(.medium))
-                        Text("Instantly scans on wake or lid open. After locking manually, move your cursor to the notch area to activate Face ID.")
+                        Text("Scans on wake, lid open, or an idle screen saver. After locking manually, move your cursor to the notch or floating island to activate Face ID.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -102,9 +102,9 @@ struct NotchFaceUnlockSettingsCard: View {
                     // Auto-scan toggle
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Auto-scan on wake & lid open")
+                            Text("Auto-scan on wake & screen saver")
                                 .font(.subheadline.weight(.medium))
-                            Text("Start Face ID immediately when the display wakes or the lid opens.")
+                            Text("Start Face ID when the display wakes, the lid opens, or an idle screen saver starts. Turn off to scan only by hovering over the notch or floating island.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

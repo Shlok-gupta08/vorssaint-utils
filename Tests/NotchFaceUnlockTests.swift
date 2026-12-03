@@ -13,6 +13,7 @@ enum NotchFaceUnlockTests {
         lowLightAndBoxContracts(suite)
         livenessEARContracts(suite)
         triggerPolicyContracts(suite)
+        NotchFaceUnlockCompletionTests.run(suite)
         profilePersistenceContracts(suite)
         modeContracts(suite)
     }
@@ -123,6 +124,8 @@ enum NotchFaceUnlockTests {
         // Deliberate lock while awake: do NOT auto-scan immediately, DO scan on notch hover.
         policy.handleLock(displaysSleeping: false)
         suite.expect(policy.deliberatelyLocked, "locking while display is awake marks deliberate lock")
+        suite.expect(!policy.shouldAutoScanOnScreenSaver(autoScanEnabled: true),
+                     "a screen saver after deliberate lock does not immediately unlock the Mac")
         suite.expect(!policy.shouldAutoScanOnLock(displaysSleeping: false, autoScanEnabled: true),
                      "deliberate lock never auto-unlocks immediately while user is still facing the screen")
         suite.expect(policy.shouldScanOnNotchHover(isLocked: true, stage: .idle, now: t0),
@@ -139,6 +142,10 @@ enum NotchFaceUnlockTests {
 
         // Display sleep / lid close clears deliberate lock; wake auto-scans immediately
         policy.handleDisplaySleep()
+        suite.expect(policy.shouldAutoScanOnScreenSaver(autoScanEnabled: true),
+                     "an idle screen saver can auto-scan after display sleep clears deliberate lock")
+        suite.expect(!policy.shouldAutoScanOnScreenSaver(autoScanEnabled: false),
+                     "screen saver auto-scan respects the same preference as wake scanning")
         suite.expect(!policy.deliberatelyLocked, "display sleep / lid close clears deliberate-lock hold")
         suite.expect(policy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: true),
                      "waking from sleep or opening the lid triggers instant Face ID scan")
@@ -148,6 +155,8 @@ enum NotchFaceUnlockTests {
                      "wake auto-scan never runs when the Mac is unlocked")
 
         policy.handleUnlock()
+        suite.expect(policy.shouldAutoScanOnScreenSaver(autoScanEnabled: true),
+                     "a screen saver on an unlocked desktop can start a recognition scan")
         suite.expect(!policy.deliberatelyLocked && policy.lastScanEndedAt == nil,
                      "unlocking resets trigger policy cleanly")
     }
@@ -188,5 +197,68 @@ enum NotchFaceUnlockTests {
                      "Fast mode balances sub-second speed with solid cosine threshold and bounded LED timeout")
         suite.expect(NotchFaceUnlockMode.liveness.scanTimeout >= NotchFaceUnlockMode.fast.scanTimeout,
                      "Liveness mode grants enough scan window for a natural blink or head movement")
+    }
+}
+
+/// Exercises the production saver handoff with a controlled session and clock.
+/// These tests never use the camera, dismiss a real saver, or type a password.
+enum NotchFaceUnlockCompletionTests {
+    typealias DispatchQueue = NotchScreenRefreshContract.DispatchQueue
+    final class NotchService {
+        static let shared = NotchService()
+        var faceUnlockSurface: NotchFaceUnlockSurface? = .screenSaver
+        var locked = true
+    }
+    class State {
+        var scanGeneration = 1
+        var stage: NotchFaceUnlockStage = .matched
+        var passwordSubmissions = 0
+        static func isScreenLocked() -> Bool { NotchService.shared.locked }
+        func injectStoredPasswordIfLocked() { passwordSubmissions += 1 }
+        func updateStage(_ stage: NotchFaceUnlockStage) { self.stage = stage }
+        func finishUnlockFailure(reason: String) { stage = .failed(reason: reason) }
+    }
+
+    static func run(_ suite: TestSuite) {
+        DispatchQueue.main = NotchScreenRefreshContract.Scheduler()
+        let session = NotchService.shared
+        session.faceUnlockSurface = .screenSaver
+        session.locked = true
+        let lockedSaver = Service()
+        lockedSaver.completeScreenSaverMatch(generation: 1, attemptsRemaining: 20)
+        suite.expect(lockedSaver.passwordSubmissions == 0 && DispatchQueue.main.pending == 1,
+                     "a matched face never types a password while the saver still covers loginwindow")
+        session.faceUnlockSurface = .lockScreen
+        DispatchQueue.main.advance(0.05)
+        suite.expect(lockedSaver.passwordSubmissions == 1,
+                     "a saver match submits the password once the visible lock screen takes over")
+
+        session.faceUnlockSurface = nil
+        session.locked = false
+        let unlockedSaver = Service()
+        unlockedSaver.completeScreenSaverMatch(generation: 1, attemptsRemaining: 20)
+        suite.expect(unlockedSaver.passwordSubmissions == 0 && unlockedSaver.stage == .idle,
+                     "returning to an unlocked desktop completes without typing a password")
+
+        session.faceUnlockSurface = .screenSaver
+        session.locked = true
+        let cancelled = Service()
+        cancelled.completeScreenSaverMatch(generation: 1, attemptsRemaining: 20)
+        cancelled.scanGeneration += 1
+        session.faceUnlockSurface = .lockScreen
+        DispatchQueue.main.advance(0.05)
+        suite.expect(cancelled.passwordSubmissions == 0,
+                     "cancelling a scan invalidates its queued saver-to-login handoff")
+
+        let unavailableSurfaces: [NotchFaceUnlockSurface?] = [.screenSaver, nil]
+        for surface in unavailableSurfaces {
+            session.faceUnlockSurface = surface
+            let unavailableLogin = Service()
+            unavailableLogin.completeScreenSaverMatch(generation: 1, attemptsRemaining: 1)
+            DispatchQueue.main.advance(0.05)
+            suite.expect(unavailableLogin.passwordSubmissions == 0 && unavailableLogin.stage != .matched
+                         && DispatchQueue.main.pending == 0,
+                         "a saver that cannot dismiss or an unavailable console times out without password submission")
+        }
     }
 }

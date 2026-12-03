@@ -2718,6 +2718,10 @@ struct NotchSessionState {
     var showsLockScreen: Bool { locked && !sleeping && onConsole && !displaysSleeping && !screenSaverRunning }
     /// The screen saver itself is on screen, awake and in front of this user.
     var showsScreenSaver: Bool { screenSaverRunning && !sleeping && onConsole && !displaysSleeping }
+    var faceUnlockSurface: NotchFaceUnlockSurface? {
+        if showsScreenSaver { return .screenSaver }
+        return showsLockScreen ? .lockScreen : nil
+    }
     /// Someone is at the Mac to hear it lock or unlock, rather than closing
     /// the lid or leaving it to a screen saver or to fall asleep.
     var hearsLockChange: Bool { !sleeping && onConsole && !displaysSleeping && !screenSaverRunning }

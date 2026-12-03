@@ -19,6 +19,26 @@ enum NotchLockScreenTests {
     }
 
     static func sessionContracts(_ suite: TestSuite) {
+        for locked in [false, true] {
+            for saver in [false, true] {
+                for sleeping in [false, true] {
+                    for dark in [false, true] {
+                        for onConsole in [false, true] {
+                            var session = NotchSessionState()
+                            session.locked = locked
+                            session.screenSaverRunning = saver
+                            session.sleeping = sleeping
+                            session.displaysSleeping = dark
+                            session.onConsole = onConsole
+                            let expected: NotchFaceUnlockSurface? = !sleeping && !dark && onConsole
+                                ? (saver ? .screenSaver : (locked ? .lockScreen : nil)) : nil
+                            suite.expect(session.faceUnlockSurface == expected,
+                                         "Face ID runs only on the visible lock screen or saver for the active console user")
+                        }
+                    }
+                }
+            }
+        }
         var locked = NotchSessionState()
         suite.expect(!locked.showsLockScreen, "an unlocked Mac shows nothing over its lock screen")
         locked.locked = true

@@ -83,6 +83,12 @@ struct LockScreenFaceIDSettingsView: View {
                                 detail: "Holds off while you walk away. Move your cursor to the top notch or floating island to scan instantly."
                             )
                         }
+                        triggerTile(
+                            icon: "sparkles.tv",
+                            tint: .purple,
+                            title: "Screen Saver",
+                            detail: "Recognizes your face over the screen saver with the same Face ID animation. A match dismisses the saver and unlocks if needed. Uses the auto-scan preference above; after a deliberate lock, hover over the notch or floating island."
+                        )
                     }
                 }
             }

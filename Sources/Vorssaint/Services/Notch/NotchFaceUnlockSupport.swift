@@ -68,9 +68,16 @@ enum NotchFaceUnlockStage: Equatable {
     }
 }
 
-/// What initiated a lock-screen Face ID scan.
+/// The visible system surface on which Face Unlock may run.
+enum NotchFaceUnlockSurface: Equatable {
+    case lockScreen
+    case screenSaver
+}
+
+/// What initiated a Face ID scan.
 enum NotchFaceUnlockTriggerReason: Equatable {
     case wake
+    case screenSaver
     case notchHover
     case manual
 }
@@ -116,6 +123,12 @@ struct NotchFaceUnlockTriggerPolicy: Equatable {
 
     func shouldAutoScanOnWake(isLocked: Bool, autoScanEnabled: Bool) -> Bool {
         isLocked && autoScanEnabled
+    }
+
+    func shouldAutoScanOnScreenSaver(autoScanEnabled: Bool) -> Bool {
+        // An idle saver can recognize the returning user. A saver started by
+        // a deliberate lock must retain the same hover-to-unlock hold.
+        autoScanEnabled && !deliberatelyLocked
     }
 
     func shouldScanOnNotchHover(
