@@ -44,7 +44,7 @@ enum NotchPresentationRefreshContract {
             }
         }
     }
-    enum NotchContentTransition { case none, reveal, dismiss, depart, replace }
+    enum NotchContentTransition { case none, reveal, depart, replace }
     struct NotchPlayback { let track: Int }
     struct NotchArtworkTint { let value: Int }
     final class NotchMusicService {

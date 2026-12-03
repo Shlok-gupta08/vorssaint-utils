@@ -142,14 +142,11 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
     func setSeparatesPills(_ enabled: Bool) {
         let changesMode = enabled != targetSeparatesPills
         targetSeparatesPills = enabled
-        // Never rip off the unified silhouette mask while an expanded surface
-        // (such as the App Panel opened via the menu bar icon) is resting open
-        // or mid-flight: flipping `separatesPills` to `true` before `present(...)`
-        // would take `usesDeckShortcut`, skipping the closing spring and snapping
-        // straight to the resting strip. `settle()` applies `true` once settled.
-        if enabled, !canvas.backdropPresentation.separatesPills,
+        // Never rip off the animated silhouette mask mid-close (e.g. entering
+        // fullscreen or switching desktops while the island is closing): doing
+        // so stops Core Animation and freezes the panel until settle().
+        if enabled, isAnimating, !canvas.backdropPresentation.separatesPills,
            targetSize.height > currentGeometry.stripHeight {
-            if changesMode && isPresented { changesActivityMode = true }
             return
         }
         if changesMode && isPresented {
@@ -272,13 +269,8 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         // silhouette spring so the island expands and contracts fluidly.
         let exitsDeckToUnifiedSurface = swapsActivityMode && !targetSeparatesPills
             && canvas.backdropPresentation.separatesPills
-        let entersDeckFromExpandedSurface = swapsActivityMode && targetSeparatesPills
-            && !canvas.backdropPresentation.separatesPills
-            && targetSize.height > geometry.stripHeight
         let effectiveTransition: NotchContentTransition = exitsDeckToUnifiedSurface
             ? (size.height > geometry.stripHeight ? .reveal : (transitionContent == .depart ? .depart : .replace))
-            : entersDeckFromExpandedSurface
-            ? (transitionContent == .dismiss ? .dismiss : .replace)
             : (swapsActivityMode && transitionContent != .depart)
             ? .replace
             : (revealing || restoringVisibility) ? .reveal : transitionContent
@@ -336,11 +328,17 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             canvas.layoutSubtreeIfNeeded()
             // The foreground no longer paints an opaque final-size shell:
             // that covered the native contour on ordinary panel motion.
-            // On deck-to-resting contraction (e.g. paused music fading back),
-            // animate the handoff shell smoothly from previousSize -> size so
-            // the island contracts fluidly instead of jumping to resting width.
+            // On deck-to-resting contraction (e.g. paused music fading back) OR
+            // closing a unified expanded surface (e.g. App Panel opened via the
+            // menu bar) back down to a live-activity pill deck, animate the
+            // handoff shell smoothly from previousSize -> size so the island
+            // shrinks fluidly without disturbing the split pill cards.
             if swapsActivityMode && !targetSeparatesPills {
                 canvas.showActivityHandoffShell(from: size.height <= currentGeometry.stripHeight ? previousSize : nil)
+            } else if swapsActivityMode && targetSeparatesPills
+                        && previousSize.height > currentGeometry.stripHeight
+                        && size.height <= currentGeometry.stripHeight {
+                canvas.showActivityHandoffShell(from: previousSize, fadesOut: true)
             }
             CATransaction.commit()
             guard generation == animationGeneration else { return }
@@ -1588,24 +1586,34 @@ private final class NotchCanvas: NSView {
         updateCanvasBlack()
     }
 
-    func showActivityHandoffShell(from startSize: CGSize? = nil) {
+    func showActivityHandoffShell(from startSize: CGSize? = nil, fadesOut: Bool = false) {
         activityHandoffShell.removeAllAnimations()
         activityHandoffShell.frame = silhouette.frame
         let finalPath = silhouettePath(for: contentSize)
         activityHandoffShell.path = finalPath
-        activityHandoffShell.opacity = 1
+        activityHandoffShell.opacity = fadesOut ? 0 : 1
         if let startSize, startSize != contentSize,
            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let motion = NotchMotion.frames(from: startSize, to: contentSize)
+            let now = activityHandoffShell.convertTime(CACurrentMediaTime(), from: nil)
             let morph = CAKeyframeAnimation(keyPath: "path")
             morph.values = motion.sizes.map(silhouettePath)
             morph.keyTimes = motion.keyTimes.map { NSNumber(value: $0) }
             morph.calculationMode = .linear
             morph.duration = motion.duration
-            morph.beginTime = activityHandoffShell.convertTime(CACurrentMediaTime(), from: nil)
+            morph.beginTime = now
             morph.fillMode = .backwards
             activityHandoffShell.add(morph, forKey: "handoff.morph")
-        } else {
+            if fadesOut {
+                let fade = CAKeyframeAnimation(keyPath: "opacity")
+                fade.values = [1.0, 1.0, 0.0]
+                fade.keyTimes = [0.0, 0.55, 1.0]
+                fade.duration = motion.duration
+                fade.beginTime = now
+                fade.fillMode = .both
+                activityHandoffShell.add(fade, forKey: "handoff.fadeOut")
+            }
+        } else if !fadesOut {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0
             fade.toValue = 1
