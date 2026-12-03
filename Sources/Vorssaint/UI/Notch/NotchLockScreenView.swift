@@ -52,6 +52,17 @@ final class NotchLockScreenModel: ObservableObject {
         onArtworkExpandChanged?(true)
     }
 
+    /// Expands full-screen album artwork AND opens synced lyrics together in
+    /// one action (invoked from the compact lock screen player's Lyrics button).
+    func expandArtworkWithLyrics() {
+        unlockingDissolve = false
+        lyricsExpanded = true
+        if !artworkExpanded {
+            artworkExpanded = true
+            onArtworkExpandChanged?(true)
+        }
+    }
+
     func collapseArtwork() {
         guard artworkExpanded || lyricsExpanded else { return }
         unlockingDissolve = false
@@ -414,7 +425,7 @@ struct NotchLockScreenPlayer: View {
 
             NotchLockScreenInlineTimeline(playback: playback, service: music, tint: accent)
 
-            NotchLockScreenTransportRow(playback: playback, accent: accent, compact: true)
+            NotchLockScreenTransportRow(model: model, playback: playback, accent: accent, compact: true)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 20)
@@ -562,8 +573,13 @@ private struct NotchLockScreenInlineTimeline: View {
     }
 }
 
-/// Shared 5-control lock screen transport row: Repeat, Previous, Play/Pause, Next, Like.
+/// Shared 5-control lock screen transport row: Like (left), Previous, Play/Pause, Next, Lyrics (right).
+///
+/// Tapping Lyrics on the compact lock screen widget expands album artwork and
+/// opens lyrics together; tapping Lyrics while already expanded toggles only
+/// the lyrics pane without collapsing the artwork.
 private struct NotchLockScreenTransportRow: View {
+    @ObservedObject var model: NotchLockScreenModel
     let playback: NotchPlayback
     let accent: Color
     var compact: Bool = true
@@ -571,10 +587,12 @@ private struct NotchLockScreenTransportRow: View {
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var text: RadialMenuFeatureStrings { FeatureStrings.radialMenu(l10n.language) }
+    private var extrasText: NotchMusicExtrasStrings { FeatureStrings.notchMusicExtras(l10n.language) }
+    private var lyricsAvailable: Bool { AppFeature.notchLyrics.isAvailable }
 
     var body: some View {
         HStack(spacing: 0) {
-            repeatButton
+            likeButton
                 .frame(maxWidth: .infinity)
             if !music.lacksTrackSkipping(.previous) {
                 transportButton("backward.fill", size: compact ? 20 : 22, title: text.mediaPrevious, command: .previous)
@@ -587,36 +605,40 @@ private struct NotchLockScreenTransportRow: View {
                 transportButton("forward.fill", size: compact ? 20 : 22, title: text.mediaNext, command: .next)
                     .frame(maxWidth: .infinity)
             }
-            likeButton
+            lyricsButton
                 .frame(maxWidth: .infinity)
         }
         .frame(height: compact ? 38 : 44)
     }
 
-    private var repeatButton: some View {
-        let mode = music.repeatMode
-        let active = mode.isActive
+    private var lyricsButton: some View {
+        let active = model.artworkExpanded && model.lyricsExpanded
         return Button {
-            music.cycleRepeat(allowPrompt: false)
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: mode.symbol)
-                    .font(.system(size: compact ? 17 : 19, weight: .medium))
-                    .foregroundStyle(active ? accent : .white.opacity(music.supportsRepeat ? 0.86 : 0.28))
-                    .contentTransition(.symbolEffect(.replace))
-                Circle()
-                    .fill(accent)
-                    .frame(width: 4, height: 4)
-                    .opacity(active ? 1 : 0)
-                    .scaleEffect(active ? 1 : 0.2)
+            if model.artworkExpanded {
+                withAnimation(VorssaintMotion.spring(VorssaintMotion.lyricsSlide, reduced: reduceMotion)) {
+                    model.lyricsExpanded.toggle()
+                }
+            } else {
+                model.expandArtworkWithLyrics()
             }
-            .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: mode)
-            .frame(width: 44, height: 40)
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+        } label: {
+            Image(systemName: active ? "quote.bubble.fill" : "quote.bubble")
+                .font(.system(size: compact ? 16.5 : 18.5, weight: .medium))
+                .foregroundStyle(active ? .black : .white.opacity(lyricsAvailable ? 0.88 : 0.28))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: compact ? 34 : 36, height: compact ? 34 : 36)
+                .background {
+                    Circle()
+                        .fill(active ? Color.white : Color.clear)
+                }
+                .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: active)
+                .frame(width: 44, height: 40)
+                .contentShape(RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(NotchButtonStyle(cornerRadius: 12))
-        .disabled(!music.supportsRepeat)
-        .accessibilityLabel(mode == .one ? "Repeat One" : mode == .all ? "Repeat All" : "Repeat Off")
+        .buttonStyle(NotchButtonStyle(cornerRadius: 12, lifts: true, highlights: !active))
+        .disabled(!lyricsAvailable)
+        .accessibilityLabel(extrasText.lyrics)
+        .accessibilityAddTraits(active ? [.isSelected] : [])
     }
 
     private var likeButton: some View {
@@ -721,7 +743,11 @@ struct NotchLockScreenArtExpandView: View {
         .environment(\.colorScheme, .dark)
         .onAppear {
             music.refreshTrackState(allowPrompt: false)
-            lyricsStore.prefetch(for: music.playback)
+            if model.lyricsExpanded {
+                lyricsStore.update(playback: music.playback, visible: true)
+            } else {
+                lyricsStore.prefetch(for: music.playback)
+            }
             if reduceMotion {
                 presented = true
             } else {
@@ -798,16 +824,19 @@ struct NotchLockScreenArtExpandView: View {
             : max(280, min(size.height * 0.425, size.width * 0.36))
         let controlsWidth: CGFloat = max(320, min(420, heroSide * 0.72))
         let lyricsWidth = max(340, min(820, size.width * 0.40))
-        // Symmetrically center the lyrics viewport on the album artwork's exact
-        // vertical midpoint (`heroSide / 2`), extending equally above and below
-        // by `symOverflow` so the active line always sits dead-level with the
-        // middle of the album art and an identical number of lines appear above
-        // and below across every language and screen size.
-        let symOverflow = min(40, size.height * 0.036)
-        let lyricsHeight = heroSide + symOverflow * 2
         let columnGap: CGFloat = lyricsShown && wide ? max(64, min(210, size.width * 0.095)) : 0
         let fontSize = max(26, min(44, size.height * 0.032))
         let lineSpacing = max(24, min(42, size.height * 0.029))
+        // Pin the active lyric line dead-level with the middle of the album art
+        // (`heroSide / 2`), keep a clean fade above, and extend the lower tail
+        // by ~1.5–2 extra lines so one more readable line plus a softly faded
+        // preview line appear underneath.
+        let topOverflow = min(34, size.height * 0.030)
+        let topHalf = heroSide / 2 + topOverflow
+        let extraBottom = max(132, fontSize * 2.3 + lineSpacing * 2.0)
+        let bottomHalf = min(size.height * 0.46, heroSide / 2 + extraBottom)
+        let lyricsHeight = topHalf + bottomHalf
+        let anchorRatio = topHalf / max(1, lyricsHeight)
 
         return HStack(alignment: .top, spacing: columnGap) {
             playerColumn(playback, artworkSide: heroSide, controlsWidth: controlsWidth)
@@ -815,15 +844,17 @@ struct NotchLockScreenArtExpandView: View {
             if lyricsShown {
                 Color.clear
                     .frame(width: lyricsWidth, height: heroSide)
-                    .overlay(alignment: .center) {
+                    .overlay(alignment: .top) {
                         NotchLockScreenLyricsPane(
                             playback: playback,
                             accent: accent,
                             width: lyricsWidth,
                             height: lyricsHeight,
                             fontSize: fontSize,
-                            lineSpacing: lineSpacing
+                            lineSpacing: lineSpacing,
+                            activeAnchorRatio: anchorRatio
                         )
+                        .offset(y: -topOverflow)
                     }
                     .transition(
                         reduceMotion
@@ -905,7 +936,7 @@ struct NotchLockScreenArtExpandView: View {
 
                 NotchLockScreenInlineTimeline(playback: playback, service: music, tint: accent)
 
-                NotchLockScreenTransportRow(playback: playback, accent: accent, compact: false)
+                NotchLockScreenTransportRow(model: model, playback: playback, accent: accent, compact: false)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 19)
@@ -914,52 +945,24 @@ struct NotchLockScreenArtExpandView: View {
         }
     }
 
-    /// Translucent Liquid Glass capsule `[ ✕ | quote.bubble ]` anchored at bottom-right.
+    /// Single circular translucent Liquid Glass close (`✕`) button anchored at bottom-right.
     private var bottomRightCapsule: some View {
         VStack {
             Spacer()
             HStack {
                 Spacer()
-                HStack(spacing: 6) {
-                    Button {
-                        collapse()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .frame(width: 36, height: 36)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(NotchButtonStyle(cornerRadius: 18))
-                    .accessibilityLabel("Collapse")
-
-                    if lyricsAvailable {
-                        Button {
-                            withAnimation(VorssaintMotion.spring(VorssaintMotion.lyricsSlide, reduced: reduceMotion)) {
-                                model.lyricsExpanded.toggle()
-                            }
-                        } label: {
-                            Image(systemName: model.lyricsExpanded ? "quote.bubble.fill" : "quote.bubble")
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundStyle(model.lyricsExpanded ? .black : .white.opacity(0.90))
-                                .contentTransition(.symbolEffect(.replace))
-                                .frame(width: 36, height: 36)
-                                .background {
-                                    Circle()
-                                        .fill(model.lyricsExpanded ? Color.white : Color.clear)
-                                }
-                                .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: model.lyricsExpanded)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(NotchButtonStyle(cornerRadius: 18, lifts: true, highlights: false))
-                        .accessibilityLabel(extrasText.lyrics)
-                        .accessibilityAddTraits(model.lyricsExpanded ? [.isSelected] : [])
-                        .help(extrasText.lyrics)
-                    }
+                Button {
+                    collapse()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.90))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 6)
-                .modifier(NotchLockScreenShinyGlass(cornerRadius: 24))
+                .buttonStyle(NotchButtonStyle(cornerRadius: 22))
+                .accessibilityLabel("Collapse")
+                .modifier(NotchLockScreenShinyGlass(cornerRadius: 22))
             }
         }
         .padding(.trailing, 32)
@@ -1271,6 +1274,7 @@ private struct NotchLockScreenLyricsPane: View {
     let height: CGFloat
     let fontSize: CGFloat
     let lineSpacing: CGFloat
+    var activeAnchorRatio: CGFloat = 0.40
     @ObservedObject private var store = NotchLyricsStore.shared
     @ObservedObject private var music = NotchMusicService.shared
     @ObservedObject private var l10n = L10n.shared
@@ -1307,7 +1311,9 @@ private struct NotchLockScreenLyricsPane: View {
                 fontSize: fontSize,
                 lineSpacing: lineSpacing,
                 horizontalInset: 14,
-                activeAnchorRatio: 0.50,
+                activeAnchorRatio: activeAnchorRatio,
+                topFadeRatio: 0.13,
+                bottomFadeRatio: 0.77,
                 canSeek: music.canSeek,
                 reduceMotion: reduceMotion,
                 onSeek: { time in

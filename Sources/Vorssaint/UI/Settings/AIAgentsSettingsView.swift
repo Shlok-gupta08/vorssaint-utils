@@ -226,8 +226,12 @@ struct AIAgentsSettingsView: View {
             }
 
             SettingsCard(title: "Configured Accounts") {
+                Text("Switches control which accounts show usage cards in the expanded island. Live activity stays active for all enabled providers.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Text("\(accounts.filter(\.enabled).count) active across \(Set(accounts.filter(\.enabled).map(\.provider)).count) providers")
+                    Text("\(accounts.filter(\.enabled).count) shown in expanded panel across \(Set(accounts.filter(\.enabled).map(\.provider)).count) providers")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()

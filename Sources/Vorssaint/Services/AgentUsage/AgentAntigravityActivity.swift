@@ -368,9 +368,9 @@ enum AgentT3AntigravityReader {
             let instanceID = text(5).isEmpty ? rawProvider : text(5)
             guard let provider = AgentAccountRegistry.provider(forT3Name: rawProvider)
                     ?? AgentAccountRegistry.provider(forT3Name: instanceID) else { continue }
-            // Skip runs whose specific T3 account was explicitly disabled by the user.
+            // Account switches control expanded usage cards only — keep T3 live
+            // activity active for every enabled provider regardless of card toggles.
             let matchedAccount = configuredAccounts.first { $0.t3InstanceID == instanceID }
-            if let matchedAccount, !matchedAccount.enabled { continue }
             guard let started = AgentTimestamp.parse(text(2)), started <= now.addingTimeInterval(60) else { continue }
             let accountLabel = matchedAccount?.label ?? (instanceID == provider.rawValue ? nil : instanceID)
             live.append(AgentLiveSession(

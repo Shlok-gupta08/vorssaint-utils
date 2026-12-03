@@ -20,6 +20,8 @@ struct NotchLyricsLayerView: NSViewRepresentable {
     let lineSpacing: CGFloat
     let horizontalInset: CGFloat
     let activeAnchorRatio: CGFloat
+    let topFadeRatio: CGFloat
+    let bottomFadeRatio: CGFloat
     let canSeek: Bool
     let reduceMotion: Bool
     let onSeek: (TimeInterval) -> Void
@@ -31,6 +33,8 @@ struct NotchLyricsLayerView: NSViewRepresentable {
         lineSpacing: CGFloat = 32,
         horizontalInset: CGFloat = 12,
         activeAnchorRatio: CGFloat = 0.42,
+        topFadeRatio: CGFloat = 0.16,
+        bottomFadeRatio: CGFloat = 0.84,
         canSeek: Bool = true,
         reduceMotion: Bool = false,
         onSeek: @escaping (TimeInterval) -> Void
@@ -41,6 +45,8 @@ struct NotchLyricsLayerView: NSViewRepresentable {
         self.lineSpacing = lineSpacing
         self.horizontalInset = horizontalInset
         self.activeAnchorRatio = activeAnchorRatio
+        self.topFadeRatio = topFadeRatio
+        self.bottomFadeRatio = bottomFadeRatio
         self.canSeek = canSeek
         self.reduceMotion = reduceMotion
         self.onSeek = onSeek
@@ -55,6 +61,8 @@ struct NotchLyricsLayerView: NSViewRepresentable {
             lineSpacing: lineSpacing,
             horizontalInset: horizontalInset,
             activeAnchorRatio: activeAnchorRatio,
+            topFadeRatio: topFadeRatio,
+            bottomFadeRatio: bottomFadeRatio,
             canSeek: canSeek,
             reduceMotion: reduceMotion,
             onSeek: onSeek
@@ -70,6 +78,8 @@ struct NotchLyricsLayerView: NSViewRepresentable {
             lineSpacing: lineSpacing,
             horizontalInset: horizontalInset,
             activeAnchorRatio: activeAnchorRatio,
+            topFadeRatio: topFadeRatio,
+            bottomFadeRatio: bottomFadeRatio,
             canSeek: canSeek,
             reduceMotion: reduceMotion,
             onSeek: onSeek
@@ -151,6 +161,8 @@ final class NotchLyricsCanvasNSView: NSView {
         lineSpacing: CGFloat,
         horizontalInset: CGFloat,
         activeAnchorRatio: CGFloat,
+        topFadeRatio: CGFloat,
+        bottomFadeRatio: CGFloat,
         canSeek: Bool,
         reduceMotion: Bool,
         onSeek: @escaping (TimeInterval) -> Void
@@ -159,6 +171,9 @@ final class NotchLyricsCanvasNSView: NSView {
         self.reduceMotion = reduceMotion
         self.onSeek = onSeek
         self.activeAnchorRatio = activeAnchorRatio
+        let topStop = min(0.45, max(0.02, topFadeRatio))
+        let bottomStop = max(topStop + 0.10, min(0.98, bottomFadeRatio))
+        maskGradient.locations = [0.0, NSNumber(value: topStop), NSNumber(value: bottomStop), 1.0]
 
         let contentChanged = self.lines != lines
             || abs(self.fontSize - fontSize) > 0.25

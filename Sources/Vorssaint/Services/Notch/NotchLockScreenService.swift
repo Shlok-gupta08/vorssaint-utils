@@ -114,6 +114,7 @@ final class NotchLockScreenService {
             wasSleepingOrDisplayOff = true
             faceUnlockPolicy.handleDisplaySleep()
             stopFaceUnlock(dismissPanel: true)
+            MainActor.assumeIsolated { NotchFaceUnlockService.shared.invalidateCameraAfterSleep() }
         } else {
             wasSleepingOrDisplayOff = false
         }
@@ -316,14 +317,17 @@ final class NotchLockScreenService {
                 // Re-evaluate wall-clock pause timeout immediately on wake so
                 // tracks paused before sleep never linger on the lock screen.
                 self.syncMusicPersistenceTimer(for: NotchMusicService.shared.playback)
-                if self.wasLocked, !self.isScreenSaver,
-                   self.faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
-                    self.triggerFaceUnlock(reason: .wake)
+                if self.wasLocked, !self.isScreenSaver {
+                    self.startFaceUnlockHoverWatch()
+                    if self.faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
+                        self.triggerFaceUnlock(reason: .wake)
+                    }
                 }
             }
         systemWakeObserver = wsCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self, self.space != nil, self.wasLocked, !self.isScreenSaver else { return }
+                self.startFaceUnlockHoverWatch()
                 if self.faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
                     self.triggerFaceUnlock(reason: .wake)
                 }
@@ -334,6 +338,7 @@ final class NotchLockScreenService {
                 self.wasSleepingOrDisplayOff = true
                 self.faceUnlockPolicy.handleDisplaySleep()
                 self.stopFaceUnlock(dismissPanel: true)
+                MainActor.assumeIsolated { NotchFaceUnlockService.shared.invalidateCameraAfterSleep() }
             }
         // A display attached or rearranged while locked moves the clock, the
         // login controls and the camera; the scene and the padlock follow.
@@ -714,11 +719,9 @@ final class NotchLockScreenService {
     func triggerFaceUnlock(reason: NotchFaceUnlockTriggerReason) -> Bool {
         guard space != nil, wasLocked, !isScreenSaver, NotchFaceUnlockSupport.isEnabled() else { return false }
         dismissLevelFeedbackImmediately()
-        Task { @MainActor [weak self] in
-            guard let self, self.space != nil, self.wasLocked else { return }
-            _ = NotchFaceUnlockService.shared.startUnlockScan()
+        return MainActor.assumeIsolated {
+            NotchFaceUnlockService.shared.startUnlockScan()
         }
-        return true
     }
 
     private func handleFaceUnlockStageChanged(_ stage: NotchFaceUnlockStage) {
@@ -882,22 +885,38 @@ final class NotchLockScreenService {
         return zone.contains(mouse)
     }
 
-    private func stopFaceUnlock(dismissPanel: Bool) {
+    private func stopFaceUnlock(dismissPanel: Bool, fadeOutOnUnlock: Bool = false) {
         faceUnlockHoverTimer?.invalidate()
         faceUnlockHoverTimer = nil
         cursorWasInNotchZone = false
         faceUnlockHideWork?.cancel()
         faceUnlockHideWork = nil
-        Task { @MainActor in
-            NotchFaceUnlockService.shared.stopAll(resetStage: !dismissPanel)
+        MainActor.assumeIsolated {
+            NotchFaceUnlockService.shared.stopAll(notify: !dismissPanel)
         }
         if dismissPanel {
-            model.faceUnlockStage = .idle
-            if let panel = faceUnlockPanel {
-                faceUnlockPanel = nil
-                panel.alphaValue = 0
-                panel.orderOut(nil)
-                space?.remove(panel)
+            let panelToRetire = faceUnlockPanel
+            faceUnlockPanel = nil
+            // When unlocking smoothly while expanded artwork/lyrics are dissolving,
+            // fade the Face ID checkmark out gently and avoid mutating `@Published`
+            // `model.faceUnlockStage` mid-frame so SwiftUI doesn't re-render overlays.
+            if fadeOutOnUnlock, let panelToRetire, let currentSpace = space,
+               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                Self.fadeOut(panelToRetire, after: 0) { [weak self] in
+                    currentSpace.remove(panelToRetire)
+                    if self?.faceUnlockPanel == nil {
+                        self?.model.faceUnlockStage = .idle
+                    }
+                }
+            } else {
+                if model.faceUnlockStage != .idle {
+                    model.faceUnlockStage = .idle
+                }
+                if let panelToRetire {
+                    panelToRetire.alphaValue = 0
+                    panelToRetire.orderOut(nil)
+                    space?.remove(panelToRetire)
+                }
             }
             if levelPanel == nil {
                 island?.alphaValue = 1
@@ -916,9 +935,16 @@ final class NotchLockScreenService {
 
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             guard let self, self.space != nil, !self.isScreenSaver else { return }
-            if let dict = CGSessionCopyCurrentDictionary() as? [String: Any],
-               let locked = dict["CGSSessionScreenIsLocked"] as? Bool, !locked {
+            let sessionLocked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool
+            if sessionLocked == false {
                 self.dismissSceneForUnlock()
+                return
+            }
+            // While Face ID is actively submitting the login password, loginwindow's
+            // window list can briefly flicker before `CGSSessionScreenIsLocked` drops.
+            // Wait for the actual unlock so full-screen lyrics never dissolve early
+            // behind loginwindow before the desktop is revealed.
+            if self.artExpandPanel != nil && self.model.faceUnlockStage.isActive {
                 return
             }
             let loginOpaque = Self.isLoginWindowFullScreenOpaque()
@@ -994,7 +1020,7 @@ final class NotchLockScreenService {
 
     private func dismissSceneForUnlock() {
         stopEarlyUnlockWatch()
-        stopFaceUnlock(dismissPanel: true)
+        stopFaceUnlock(dismissPanel: true, fadeOutOnUnlock: artExpandPanel != nil)
         sceneWork?.cancel(); sceneWork = nil
         releaseLockScreenWakeAssertion()
         artExpandDismissWork?.cancel(); artExpandDismissWork = nil
@@ -1042,34 +1068,36 @@ final class NotchLockScreenService {
     ) {
         unlockingArtExpandPanel = panel
         panel.ignoresMouseEvents = true
-        model.unlockingDissolve = true
-        model.lyricsExpanded = false
-        model.artworkExpanded = false
-        model.levelNotice = nil
 
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if reduce {
-            panel.alphaValue = 0
-            panel.orderOut(nil)
-            space.remove(panel)
-            if unlockingArtExpandPanel === panel { unlockingArtExpandPanel = nil }
-            model.unlockingDissolve = false
-            NotchLyricsStore.shared.hide()
-            completion?()
-            return
-        }
-
-        Self.dissolveOut(panel, duration: 0.34) { [weak self, weak panel] in
+        // Keep the SwiftUI artwork/lyrics tree completely frozen during the
+        // unlock dissolve (zero @Published writes, zero layout, zero lyricsSlide,
+        // zero re-blur on the main thread) and drive a pure 120Hz WindowServer
+        // GPU layer fade + subtle zoom-through straight into the unlocked desktop.
+        let finish: () -> Void = { [weak self, weak panel] in
             if let panel {
+                panel.orderOut(nil)
                 space.remove(panel)
                 if self?.unlockingArtExpandPanel === panel {
                     self?.unlockingArtExpandPanel = nil
                 }
             }
-            self?.model.unlockingDissolve = false
+            if let self {
+                self.model.lyricsExpanded = false
+                self.model.artworkExpanded = false
+                self.model.levelNotice = nil
+            }
             NotchLyricsStore.shared.hide()
             completion?()
         }
+
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard !reduce else {
+            panel.alphaValue = 0
+            finish()
+            return
+        }
+
+        Self.gpuDissolveOut(panel, duration: 0.36, completion: finish)
     }
 
     private func dismissArtExpandImmediately() {
@@ -1099,7 +1127,7 @@ final class NotchLockScreenService {
 
     private func hide(unlocking: Bool, stopsSources: Bool) {
         stopEarlyUnlockWatch()
-        stopFaceUnlock(dismissPanel: true)
+        stopFaceUnlock(dismissPanel: true, fadeOutOnUnlock: unlocking && (artExpandPanel != nil || unlockingArtExpandPanel != nil))
         sceneWork?.cancel(); sceneWork = nil
         musicPersistenceWork?.cancel(); musicPersistenceWork = nil
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
@@ -1238,15 +1266,70 @@ final class NotchLockScreenService {
         }
     }
 
-    private static func dissolveOut(_ panel: NSPanel, duration: TimeInterval, completion: @escaping () -> Void) {
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = duration
-            context.timingFunction = VorssaintMotion.smoothTiming
-            panel.animator().alphaValue = 0
-        }, completionHandler: {
-            panel.orderOut(nil)
+    /// Pure Core Animation GPU compositor dissolve (rasterizes the frozen
+    /// full-screen layer once, then animates opacity + subtle 1.0 → 1.045
+    /// zoom-through on the WindowServer GPU at locked 120Hz with zero SwiftUI
+    /// main-thread redraws).
+    private static func gpuDissolveOut(_ panel: NSPanel, duration: TimeInterval, completion: @escaping () -> Void) {
+        guard let contentView = panel.contentView else {
+            panel.alphaValue = 0
             completion()
-        })
+            return
+        }
+        contentView.wantsLayer = true
+        guard let layer = contentView.layer else {
+            panel.alphaValue = 0
+            completion()
+            return
+        }
+
+        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        var finished = false
+        let completeOnce = {
+            guard !finished else { return }
+            finished = true
+            completion()
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Re-anchor to center without shifting frame so scale expands symmetrically.
+        let frame = layer.frame
+        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        layer.position = CGPoint(x: frame.midX, y: frame.midY)
+        layer.shouldRasterize = true
+        layer.rasterizationScale = panel.backingScaleFactor
+        CATransaction.commit()
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock {
+            DispatchQueue.main.async(execute: completeOnce)
+        }
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = layer.presentation()?.opacity ?? layer.opacity
+        fade.toValue = Float(0.0)
+        fade.duration = duration
+        fade.timingFunction = timing
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 1.0
+        scale.toValue = 1.045
+        scale.duration = duration
+        scale.timingFunction = timing
+        scale.fillMode = .forwards
+        scale.isRemovedOnCompletion = false
+
+        layer.opacity = 0
+        layer.transform = CATransform3DMakeScale(1.045, 1.045, 1)
+        layer.add(fade, forKey: "unlock.fade")
+        layer.add(scale, forKey: "unlock.scale")
+        CATransaction.commit()
+
+        // Hard safety fallback in case Core Animation completion is dropped on space change.
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.06, execute: completeOnce)
     }
 
     private static func makePanel<Content: View>(frame: CGRect, interactive: Bool = false,
@@ -1270,9 +1353,15 @@ final class NotchLockScreenService {
         // pane and a player with no song pass them to the lock screen beneath.
         // Set to false, the whole frame would take them even with nothing shown.
         if !interactive { panel.ignoresMouseEvents = true }
+        let container = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        container.wantsLayer = true
+        container.autoresizingMask = [.width, .height]
         let host = NotchLockScreenHostingView(rootView: AnyView(content))
         host.sizingOptions = []
-        panel.contentView = host
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        panel.contentView = container
         panel.setFrame(frame, display: false)
         return panel
     }

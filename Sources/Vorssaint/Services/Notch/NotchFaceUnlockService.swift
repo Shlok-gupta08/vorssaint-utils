@@ -155,7 +155,7 @@ final class NotchFaceUnlockService: ObservableObject {
     func startUnlockScan() -> Bool {
         reloadStatus()
         guard isReadyToUnlock, Self.isScreenLocked() else { return false }
-        guard !stage.isActive else { return true }
+        if case .scanning = stage { return true }
 
         let mode = NotchFaceUnlockSupport.mode()
         cancelPendingWork()
@@ -220,16 +220,27 @@ final class NotchFaceUnlockService: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + mode.scanTimeout, execute: timeout)
     }
 
-    /// Immediately stops camera capture (turning off the green LED) and resets state.
-    func stopAll(resetStage: Bool = true) {
+    /// Immediately stops camera capture (turning off the green LED) and ALWAYS
+    /// resets `stage` back to `.idle` so subsequent locks/wakes can scan again.
+    /// Pass `notify: false` when the caller is already tearing down its overlay panel.
+    func stopAll(notify: Bool = true) {
         cancelPendingWork()
         scanGeneration += 1
         isEnrolling = false
         isTesting = false
         pipeline.stopAll()
-        if resetStage, stage != .idle {
-            updateStage(.idle)
+        if stage != .idle {
+            stage = .idle
+            if notify {
+                onStageChanged?(.idle)
+            }
         }
+    }
+
+    /// Marks the capture session to re-bind the FaceTime camera cleanly after
+    /// display sleep or lid close, avoiding stale AVCaptureSession handles on wake.
+    func invalidateCameraAfterSleep() {
+        pipeline.invalidateCaptureSession()
     }
 
     private func cancelPendingWork() {
@@ -354,6 +365,9 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
     private let videoOutput = AVCaptureVideoDataOutput()
 
     private var captureConfigured = false
+    private var runtimeErrorObserver: NSObjectProtocol?
+    private var captureWatchdogWork: DispatchWorkItem?
+    private var framesReceivedInSession = 0
     private var mlModel: MLModel?
     private var modelLoadAttempted = false
 
@@ -463,25 +477,76 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
         stopCapture()
     }
 
+    func invalidateCaptureSession() {
+        cameraQueue.async { [weak self] in
+            guard let self else { return }
+            self.captureWatchdogWork?.cancel()
+            self.captureWatchdogWork = nil
+            if self.captureSession.isRunning {
+                self.captureSession.stopRunning()
+            }
+            self.resetCaptureInputsAndOutputs()
+        }
+    }
+
     func startCapture() {
         cameraQueue.async { [weak self] in
             guard let self else { return }
+            self.captureWatchdogWork?.cancel()
+            self.captureWatchdogWork = nil
+            self.framesReceivedInSession = 0
             if !self.captureConfigured {
                 self.configureCaptureSession()
             }
-            guard self.captureConfigured, !self.captureSession.isRunning else { return }
-            self.captureSession.startRunning()
+            guard self.captureConfigured else { return }
+            if !self.captureSession.isRunning {
+                self.captureSession.startRunning()
+            }
+            // Watchdog: if macOS woke from sleep with a stale camera handle and
+            // delivered 0 frames after 0.85s, rebuild the capture session once.
+            let watchdog = DispatchWorkItem { [weak self] in
+                guard let self, self.captureSession.isRunning, self.framesReceivedInSession == 0 else { return }
+                self.captureSession.stopRunning()
+                self.resetCaptureInputsAndOutputs()
+                self.configureCaptureSession()
+                if self.captureConfigured {
+                    self.captureSession.startRunning()
+                }
+            }
+            self.captureWatchdogWork = watchdog
+            self.cameraQueue.asyncAfter(deadline: .now() + 0.85, execute: watchdog)
         }
     }
 
     func stopCapture() {
         cameraQueue.async { [weak self] in
-            guard let self, self.captureSession.isRunning else { return }
-            self.captureSession.stopRunning()
+            guard let self else { return }
+            self.captureWatchdogWork?.cancel()
+            self.captureWatchdogWork = nil
+            if self.captureSession.isRunning {
+                self.captureSession.stopRunning()
+            }
         }
     }
 
+    private func resetCaptureInputsAndOutputs() {
+        captureSession.beginConfiguration()
+        for input in captureSession.inputs { captureSession.removeInput(input) }
+        for output in captureSession.outputs { captureSession.removeOutput(output) }
+        captureSession.commitConfiguration()
+        captureConfigured = false
+    }
+
     private func configureCaptureSession() {
+        if runtimeErrorObserver == nil {
+            runtimeErrorObserver = NotificationCenter.default.addObserver(
+                forName: AVCaptureSession.runtimeErrorNotification,
+                object: captureSession,
+                queue: nil
+            ) { [weak self] _ in
+                self?.invalidateCaptureSession()
+            }
+        }
         let discovery = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.builtInWideAngleCamera, .external],
             mediaType: .video,
@@ -537,6 +602,9 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
         from connection: AVCaptureConnection
     ) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        cameraQueue.async { [weak self] in
+            self?.framesReceivedInSession += 1
+        }
         frameGateLock.lock()
         if isProcessingFrame {
             frameGateLock.unlock()

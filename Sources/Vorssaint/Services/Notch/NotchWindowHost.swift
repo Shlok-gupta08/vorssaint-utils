@@ -263,17 +263,19 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             return
         }
         let sameScreen = geometry.screen == currentGeometry.screen
-        // Contracting from a live-activity pill deck back into the resting
-        // strip (e.g. paused music fading back to idle) has no remaining side
-        // pills, so run the native Core Animation silhouette spring instead of
-        // the deck shortcut.
-        let contractsDeckToResting = swapsActivityMode && !targetSeparatesPills
-            && canvas.backdropPresentation.separatesPills && size.height <= geometry.stripHeight
-        let effectiveTransition: NotchContentTransition = (swapsActivityMode && transitionContent != .depart)
+        // Leaving a live-activity pill deck for ANY unified surface (either
+        // contracting back to the resting strip OR expanding to the App Panel /
+        // metric detail via the menu bar) hands off to the native Core Animation
+        // silhouette spring so the island expands and contracts fluidly.
+        let exitsDeckToUnifiedSurface = swapsActivityMode && !targetSeparatesPills
+            && canvas.backdropPresentation.separatesPills
+        let effectiveTransition: NotchContentTransition = exitsDeckToUnifiedSurface
+            ? (size.height > geometry.stripHeight ? .reveal : (transitionContent == .depart ? .depart : .replace))
+            : (swapsActivityMode && transitionContent != .depart)
             ? .replace
             : (revealing || restoringVisibility) ? .reveal : transitionContent
         let usesDeckShortcut = sameScreen && canvas.backdropPresentation.separatesPills
-            && !contractsDeckToResting && !revealing && !restoringVisibility && !hideWhenSettled
+            && !exitsDeckToUnifiedSurface && !revealing && !restoringVisibility && !hideWhenSettled
         let deferredToNativeMotion = canAnimate && changesFrame && !usesDeckShortcut && (sameScreen || revealing)
         if !deferredToNativeMotion {
             if canAnimate {
@@ -354,11 +356,11 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             return
         }
 
-        if contractsDeckToResting {
+        if exitsDeckToUnifiedSurface {
             canvas.setSeparatesPills(false)
             canvas.removeActivityHandoffShell()
         }
-        let start = contractsDeckToResting ? previousSize
+        let start = exitsDeckToUnifiedSurface ? previousSize
             : revealing ? canvas.surfaceSize(of: previousPath)
             : canvas.visibleSize ?? canvas.surfaceSize(of: previousPath)
         // Compute velocity-preserving motion when reversing mid-flight, or exact

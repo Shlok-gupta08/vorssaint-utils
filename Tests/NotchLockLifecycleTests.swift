@@ -107,7 +107,7 @@ enum NotchLockLifecycleTests {
         var wakeAssertionReleases = 0
         var earlyUnlockStops = 0
         func stopEarlyUnlockWatch() { earlyUnlockStops += 1 }
-        func stopFaceUnlock(dismissPanel: Bool) {}
+        func stopFaceUnlock(dismissPanel: Bool, fadeOutOnUnlock: Bool = false) {}
         func releaseLockScreenWakeAssertion() { wakeAssertionReleases += 1 }
         func beginArtExpandUnlockDissolve(
             panel: NotchLockScreenPanel,
@@ -116,20 +116,19 @@ enum NotchLockLifecycleTests {
         ) {
             unlockingArtExpandPanel = panel
             panel.ignoresMouseEvents = true
-            model.unlockingDissolve = true
-            model.lyricsExpanded = false
-            model.artworkExpanded = false
             let work = DispatchWorkItem { [weak self] in
                 panel.orderOut(nil)
                 space.remove(panel)
                 if self?.unlockingArtExpandPanel === panel {
                     self?.unlockingArtExpandPanel = nil
                 }
-                self?.model.unlockingDissolve = false
+                self?.model.lyricsExpanded = false
+                self?.model.artworkExpanded = false
+                self?.model.levelNotice = nil
                 NotchLyricsStore.shared.hide()
                 completion?()
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.36, execute: work)
         }
         func showScene(in space: NotchOverlaySpace, frames: Frames, gates: NotchLockScreenModel.Gates) {
             shownScenes += 1
@@ -182,12 +181,13 @@ enum NotchLockLifecycleTests {
         service.wasLocked = false
         service.hide(unlocking: true, stopsSources: false)
         suite.expect(widget.hidden && !expandedArt.hidden && expandedArt.ignoresMouseEvents
-                     && !service.model.artworkExpanded && !service.model.lyricsExpanded
-                     && service.model.unlockingDissolve,
-                     "unlocking removes compact widgets immediately while starting a smooth non-blocking dissolve for expanded artwork/lyrics")
-        DispatchQueue.main.advance(0.35)
-        suite.expect(expandedArt.hidden && !service.model.unlockingDissolve,
-                     "expanded artwork/lyrics finishes dissolving out cleanly after the unlock transition")
+                     && service.model.artworkExpanded && service.model.lyricsExpanded
+                     && service.unlockingArtExpandPanel === expandedArt,
+                     "unlocking removes compact widgets immediately while keeping expanded artwork/lyrics frozen during GPU dissolve")
+        DispatchQueue.main.advance(0.38)
+        suite.expect(expandedArt.hidden && !service.model.artworkExpanded && !service.model.lyricsExpanded
+                     && service.unlockingArtExpandPanel == nil,
+                     "expanded artwork/lyrics finishes dissolving out cleanly and resets state after the unlock transition")
         let relock = NotchOverlaySpace(absoluteLevel: 400, initiallyVisible: true)!
         service.space = relock
         service.wasLocked = true
