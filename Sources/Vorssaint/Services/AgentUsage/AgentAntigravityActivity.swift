@@ -197,6 +197,7 @@ final class AgentAntigravityActivity {
 
     func refreshLimits() {
         lastLimitsPoll = .distantPast
+        pollCloudQuota(now: Date())
         cloudQuota?.poll(now: Date(), force: true)
         poll()
     }
@@ -310,7 +311,7 @@ final class AgentAntigravityActivity {
         let key = limits.accountID ?? limits.provider.rawValue
         let previous = previousLimitsByKey[key]
         guard previous?.windows != limits.windows
-            || limits.observedAt.timeIntervalSince(previous?.observedAt ?? .distantPast) >= 60 else { return }
+            || limits.observedAt != previous?.observedAt else { return }
         previousLimitsByKey[key] = limits
         limitsChanged?(limits)
     }

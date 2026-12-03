@@ -90,12 +90,23 @@ struct AgentPriceList: Equatable {
                               usOnlyMultiplier: usOnly)
     }
 
-    /// The newer of the list inside the app and the last one downloaded. On
-    /// the same day the download wins, since it may carry a correction.
+    /// The newer list supplies prices for shared model IDs. Preserve models
+    /// only the other list knows, so an upstream list cannot erase local
+    /// Gemini prices or newly added models. Same-day downloads win conflicts.
     static func newer(_ shipped: AgentPriceList?, _ downloaded: AgentPriceList?) -> AgentPriceList? {
         guard let downloaded else { return shipped }
         guard let shipped else { return downloaded }
-        return downloaded.updated >= shipped.updated ? downloaded : shipped
+        let preferred = downloaded.updated >= shipped.updated ? downloaded : shipped
+        let fallback = downloaded.updated >= shipped.updated ? shipped : downloaded
+        func models(_ primary: [Model], _ secondary: [Model]) -> [Model] {
+            let known = Set(primary.map(\.id))
+            return primary + secondary.filter { !known.contains($0.id) }
+        }
+        return AgentPriceList(updated: preferred.updated,
+            claude: models(preferred.claude, fallback.claude),
+            codex: models(preferred.codex, fallback.codex),
+            claudePlans: preferred.claudePlans, codexPlans: preferred.codexPlans,
+            webSearch: preferred.webSearch, usOnlyMultiplier: preferred.usOnlyMultiplier)
     }
 
     private static func models(_ value: Any?, prefix: String?) -> [Model]? {

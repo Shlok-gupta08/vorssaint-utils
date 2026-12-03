@@ -60,16 +60,20 @@ enum NotchAgentTests {
             "ungrouped Gemini cloud buckets are accepted without a response wrapper")
         let home = FileManager.default.temporaryDirectory.appending(path: "vorssaint-quota-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
+        let quotaSuiteName = "com.vorssaint.tests.antigravity-t3-quota-\(UUID().uuidString)"
+        let quotaDefaults = UserDefaults(suiteName: quotaSuiteName)!
+        quotaDefaults.set(AgentAntigravityQuotaSource.t3Only.rawValue, forKey: DefaultsKey.notchAgentsAntigravityQuotaSource)
+        defer { quotaDefaults.removePersistentDomain(forName: quotaSuiteName) }
         do {
             let credential = home.appending(path: ".t3/userdata/providers/antigravity/one/antigravity-acp/acp_token.json")
             try FileManager.default.createDirectory(at: credential.deletingLastPathComponent(), withIntermediateDirectories: true)
             try line("{\"client_id\":\"fake-id\",\"client_secret\":\"fake-secret\",\"refresh_token\":\"fake-refresh\",\"project_id\":\"fake-project\"}").write(to: credential)
-            suite.expect(AgentAntigravityQuota.credentialURLs(home: home).map { $0.resolvingSymlinksInPath() } == [credential.resolvingSymlinksInPath()], "one ACP profile is unambiguous")
+            suite.expect(AgentAntigravityQuota.credentialURLs(home: home, defaults: quotaDefaults).map { $0.resolvingSymlinksInPath() } == [credential.resolvingSymlinksInPath()], "one ACP profile is unambiguous")
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [AgentQuotaMockProtocol.self]
             let queue = DispatchQueue(label: "test.antigravity.quota")
             let ready = DispatchSemaphore(value: 0)
-            let reader = AgentAntigravityQuota(queue: queue, home: home, configuration: config) { value in
+            let reader = AgentAntigravityQuota(queue: queue, home: home, defaults: quotaDefaults, configuration: config) { value in
                 if value.windows.first?.usedPercent == 100 { ready.signal() }
             }
             queue.async { reader.poll(now: Date()) }
@@ -79,7 +83,7 @@ enum NotchAgentTests {
             let second = home.appending(path: ".t3/userdata/providers/antigravity/two/antigravity-acp/acp_token.json")
             try FileManager.default.createDirectory(at: second.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(contentsOf: credential).write(to: second)
-            suite.expect(AgentAntigravityQuota.credentialURLs(home: home).count == 2,
+            suite.expect(AgentAntigravityQuota.credentialURLs(home: home, defaults: quotaDefaults).count == 2,
                          "multiple Antigravity ACP accounts are each discovered for independent quota tracking")
         } catch { suite.expect(false, "cloud quota fixture: \(error)") }
         suite.expect(AgentAntigravityQuota.Credential.decode(line("{\"access_token\":\"incomplete\"}")) == nil,
@@ -391,6 +395,19 @@ enum NotchAgentTests {
         suite.expect(AgentPriceList.newer(early, late) == late && AgentPriceList.newer(late, early) == late
                         && AgentPriceList.newer(nil, early) == early && AgentPriceList.newer(early, nil) == early,
                      "the newer of the shipped and downloaded lists wins")
+        // A newer upstream list may not carry the Gemini entries added locally.
+        let withoutGemini = AgentPriceList(updated: shipped.updated.addingTimeInterval(86_400),
+            claude: shipped.claude, codex: shipped.codex.filter { !$0.id.hasPrefix("gemini-") },
+            claudePlans: shipped.claudePlans, codexPlans: shipped.codexPlans,
+            webSearch: shipped.webSearch, usOnlyMultiplier: shipped.usOnlyMultiplier)
+        let merged = AgentPriceList.newer(shipped, withoutGemini)
+        suite.expect(merged?.codex.contains { $0.id == "gemini-3.8-flash" } == true,
+                     "newer downloaded lists cannot erase local Gemini prices")
+        suite.expect(AgentPricing.price(for: "gemini-3.8-flash-n", in: merged ?? .empty) != nil
+                     && AgentPricing.price(for: "gpt-6.2-sol", in: merged ?? .empty)?.input == 2,
+                     "local Antigravity aliases and current Codex models remain priced after download")
+        suite.expect(AgentPriceList.newer(withoutGemini, shipped) == merged,
+                     "missing models are retained regardless of which source is newer")
         suite.expect(!AgentPricing.install(shipped), "installing the list in use changes nothing")
 
         // A newer list prices the history again.
@@ -2039,6 +2056,7 @@ enum NotchAgentTests {
     }
 
     private static func limits(_ suite: TestSuite) {
+        accountLimitNotifications(suite)
         let now = Date(timeIntervalSince1970: 1_000_000)
         let week = 10_080
         func window(_ used: Double, resetsIn: TimeInterval, id: String = "w", minutes: Int = week) -> AgentLimitWindow {
@@ -2065,6 +2083,58 @@ enum NotchAgentTests {
                         && AgentLimitSupport.crossings(previous: limits(85, resets: 100), current: limits(85, resets: 9000), threshold: 80).count == 1
                         && AgentLimitSupport.crossings(previous: nil, current: limits(99, resets: 100), threshold: 80).isEmpty,
                      "a warning comes once per crossing, again after a renewal, never for the first reading")
+    }
+
+    private static func accountLimitNotifications(_ suite: TestSuite) {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func reading(_ account: String, used: Double, reset: TimeInterval,
+                     provider: AgentProvider = .antigravity) -> AgentLimits {
+            AgentLimits(provider: provider,
+                        windows: [AgentLimitWindow(id: "shared-quota", kind: .weekly, minutes: 10_080,
+                                                   scope: nil, usedPercent: used,
+                                                   resetsAt: now.addingTimeInterval(reset))],
+                        observedAt: now, source: .account, accountID: account)
+        }
+        var tracker = AgentLimitNotifications()
+        var accounts = ["empty": reading("empty", used: 100, reset: 100),
+                        "available": reading("available", used: 20, reset: 9000)]
+        func update(_ latest: String) -> [AgentUsageEvent] {
+            tracker.update(limits: [.antigravity: accounts[latest]!], accounts: accounts, threshold: 80)
+        }
+        suite.expect(update("empty").isEmpty, "initial account balances are history, not alerts")
+        var repeated: [AgentUsageEvent] = []
+        for _ in 0..<10 {
+            repeated += update("available")
+            repeated += update("empty")
+        }
+        suite.expect(repeated.isEmpty,
+                     "alternating exhausted and available Antigravity accounts never generates false warnings or renewals")
+        suite.expect(AgentLimitSupport.crossings(previous: accounts["available"], current: accounts["empty"]!,
+                                                 threshold: 80).isEmpty,
+                     "crossings refuse to compare different accounts with the same quota ID")
+
+        accounts["available"] = reading("available", used: 85, reset: 9000)
+        let warning = update("available")
+        suite.expect(warning == [.limitWarning(provider: .antigravity, window: accounts["available"]!.windows[0])]
+                        && update("empty").isEmpty,
+                     "a real threshold crossing alerts once for that account")
+        accounts["empty"] = reading("empty", used: 20, reset: 100)
+        _ = update("empty")
+        accounts["empty"] = reading("empty", used: 100, reset: 100)
+        suite.expect(update("empty").count == 1,
+                     "a second account can warn independently even when quota IDs are identical")
+        accounts["available"] = reading("available", used: 0, reset: 18000)
+        suite.expect(update("available") == [.limitReset(provider: .antigravity, window: accounts["available"]!.windows[0])],
+                     "a genuine early renewal clears only that account's warning")
+        suite.expect(tracker.renewals(now: now.addingTimeInterval(101)) == [
+            .limitReset(provider: .antigravity, window: accounts["empty"]!.windows[0])
+        ] && tracker.renewals(now: now.addingTimeInterval(20000)).isEmpty,
+                     "the other account's scheduled renewal still fires exactly once")
+
+        let codex = reading("empty", used: 20, reset: 9000, provider: .codex)
+        let other = reading("empty", used: 100, reset: 100)
+        suite.expect(AgentLimitSupport.crossings(previous: codex, current: other, threshold: 80).isEmpty,
+                     "matching account and window names cannot mix different providers")
     }
 
     // MARK: Reading files

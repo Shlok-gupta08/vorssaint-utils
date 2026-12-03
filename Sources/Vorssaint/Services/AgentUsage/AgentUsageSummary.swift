@@ -433,12 +433,70 @@ enum AgentLimitSupport {
     /// Windows that reached `threshold` percent between two readings of the
     /// same account. A renewed window starts again from zero.
     static func crossings(previous: AgentLimits?, current: AgentLimits, threshold: Double) -> [AgentLimitWindow] {
-        guard threshold > 0 else { return [] }
+        guard threshold > 0, let previous, previous.provider == current.provider,
+              previous.accountID == current.accountID else { return [] }
         return current.windows.filter { window in
             guard window.usedPercent >= threshold else { return false }
-            guard let before = previous?.windows.first(where: { $0.id == window.id }) else { return false }
+            guard let before = previous.windows.first(where: { $0.id == window.id }) else { return false }
             if let was = before.resetsAt, let now = window.resetsAt, now.timeIntervalSince(was) > 60 { return true }
             return before.usedPercent < threshold
         }
+    }
+}
+
+/// Notification history belongs to an account, never the provider's latest
+/// display reading (which can alternate between accounts on every poll).
+struct AgentLimitNotifications {
+    private struct AccountKey: Hashable {
+        let provider: AgentProvider
+        let accountID: String?
+    }
+
+    private struct WindowKey: Hashable {
+        let account: AccountKey
+        let windowID: String
+    }
+
+    private var previous: [AccountKey: AgentLimits] = [:]
+    private var warned: [WindowKey: AgentLimitWindow] = [:]
+
+    mutating func update(limits: [AgentProvider: AgentLimits], accounts: [String: AgentLimits],
+                         threshold: Double) -> [AgentUsageEvent] {
+        var readings: [AccountKey: AgentLimits] = [:]
+        for reading in Array(limits.values) + Array(accounts.values) {
+            let key = AccountKey(provider: reading.provider, accountID: reading.accountID)
+            if readings[key].map({ $0.observedAt > reading.observedAt }) != true {
+                readings[key] = reading
+            }
+        }
+        var events: [AgentUsageEvent] = []
+        for (account, reading) in readings {
+            for window in AgentLimitSupport.crossings(previous: previous[account], current: reading,
+                                                      threshold: threshold) {
+                warned[WindowKey(account: account, windowID: window.id)] = window
+                events.append(.limitWarning(provider: account.provider, window: window))
+            }
+        }
+        // A banked reset can renew a warned window before its scheduled time.
+        // Only that same account and window can confirm the renewal.
+        for (key, before) in warned {
+            guard let window = readings[key.account]?.windows.first(where: { $0.id == key.windowID }),
+                  let was = before.resetsAt, let resets = window.resetsAt,
+                  resets.timeIntervalSince(was) > 60, window.usedPercent < threshold else { continue }
+            warned[key] = nil
+            events.append(.limitReset(provider: key.account.provider, window: window))
+        }
+        previous = readings
+        return events
+    }
+
+    mutating func renewals(now: Date) -> [AgentUsageEvent] {
+        var events: [AgentUsageEvent] = []
+        for (key, window) in warned {
+            guard let resets = window.resetsAt, resets <= now else { continue }
+            warned[key] = nil
+            events.append(.limitReset(provider: key.account.provider, window: window))
+        }
+        return events
     }
 }

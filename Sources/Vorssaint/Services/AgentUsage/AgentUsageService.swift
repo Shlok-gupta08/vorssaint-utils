@@ -85,9 +85,7 @@ final class AgentUsageService: ObservableObject {
     private var claudeAppModified: Date?
     private var claudeAppSamples: [AgentClaudeAppUsage.Sample] = []
     private var shippedPrices: AgentPriceList?
-    private var previousLimits: [AgentProvider: AgentLimits] = [:]
-    /// Warned windows, each waiting for its renewal.
-    private var warned: [String: (provider: AgentProvider, window: AgentLimitWindow)] = [:]
+    private var limitNotifications = AgentLimitNotifications()
     private var budgetDay: Date?
     private var lastRootCheck = Date.distantPast
     /// Tells whether reading moved on since progress was last saved.
@@ -198,8 +196,7 @@ final class AgentUsageService: ObservableObject {
             antigravityUsage.reset()
             cursors.removeAll()
             published = AgentUsageSnapshot()
-            previousLimits.removeAll()
-            warned.removeAll()
+            limitNotifications = AgentLimitNotifications()
             budgetDay = nil
             claudePlan = nil
             claudeOrganization = nil
@@ -279,7 +276,8 @@ final class AgentUsageService: ObservableObject {
             readClaudePlan()
             readClaudeApp(now: now)
             store.reportsTransitions = true
-            previousLimits = store.limits
+            _ = limitNotifications.update(limits: store.limits, accounts: store.accountLimits,
+                                          threshold: NotchAgentSupport.limitThreshold() ?? NotchAgentSupport.defaultLimitThreshold)
             // A budget already passed before launch is history, not news.
             let today = Calendar.autoupdatingCurrent.startOfDay(for: now)
             if let budget = NotchAgentSupport.dailyBudget(),
@@ -630,32 +628,15 @@ final class AgentUsageService: ObservableObject {
     private func checkLimits() {
         guard store.reportsTransitions else { return }
         let threshold = NotchAgentSupport.limitThreshold() ?? NotchAgentSupport.defaultLimitThreshold
-        for (provider, limits) in store.limits {
-            for window in AgentLimitSupport.crossings(previous: previousLimits[provider], current: limits,
-                                                      threshold: threshold) {
-                warned[window.id] = (provider, window)
-                report(.limitWarning(provider: provider, window: window))
-            }
+        for event in limitNotifications.update(limits: store.limits, accounts: store.accountLimits,
+                                               threshold: threshold) {
+            report(event)
         }
-        // A banked reset renews a warned window before its time, which is
-        // news now rather than at the renewal it replaced.
-        for (id, entry) in warned {
-            guard let window = store.limits[entry.provider]?.windows.first(where: { $0.id == id }),
-                  let was = entry.window.resetsAt, let resets = window.resetsAt,
-                  resets.timeIntervalSince(was) > 60, window.usedPercent < threshold else { continue }
-            warned[id] = nil
-            report(.limitReset(provider: entry.provider, window: window))
-        }
-        previousLimits = store.limits
     }
 
     /// A warned window that renews brings its agent back: worth a word.
     private func reportRenewals(now: Date) {
-        for (id, entry) in warned {
-            guard let resets = entry.window.resetsAt, resets <= now else { continue }
-            warned[id] = nil
-            report(.limitReset(provider: entry.provider, window: entry.window))
-        }
+        for event in limitNotifications.renewals(now: now) { report(event) }
     }
 
     private func checkBudget(_ snapshot: AgentUsageSnapshot) {

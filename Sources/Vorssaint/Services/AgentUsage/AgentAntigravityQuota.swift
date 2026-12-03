@@ -9,9 +9,39 @@ private final class AgentQuotaRedirectPolicy: NSObject, URLSessionTaskDelegate {
                     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 
-/// Quotas remain available when the native ACP adapter has no local hub.
-/// Supports multiple signed-in T3 Antigravity accounts and user-added custom
-/// accounts independently without silently discarding multi-account setups.
+/// How Antigravity quota is fetched:
+/// - `officialCLI`: concrete default using the official `agy -p /usage` CLI.
+/// - `t3AndOfficial`: official `agy` CLI plus optional T3 OAuth token polling.
+/// - `t3Only`: legacy T3 OAuth token polling only.
+enum AgentAntigravityQuotaSource: String, CaseIterable, Identifiable {
+    case officialCLI
+    case t3AndOfficial
+    case t3Only
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .officialCLI: return "Official CLI (agy)"
+        case .t3AndOfficial: return "Official CLI + T3"
+        case .t3Only: return "T3 Only (Legacy)"
+        }
+    }
+
+    var includesOfficialCLI: Bool { self == .officialCLI || self == .t3AndOfficial }
+    var includesT3: Bool { self == .t3AndOfficial || self == .t3Only }
+
+    static func current(in defaults: UserDefaults = .standard) -> AgentAntigravityQuotaSource {
+        guard let raw = defaults.string(forKey: DefaultsKey.notchAgentsAntigravityQuotaSource),
+              let parsed = AgentAntigravityQuotaSource(rawValue: raw) else {
+            return .officialCLI
+        }
+        return parsed
+    }
+}
+
+/// Quotas remain available via the official Antigravity CLI (`agy /usage`) and,
+/// optionally, via signed-in T3 Antigravity OAuth token profiles.
 final class AgentAntigravityQuota {
     struct CredentialSource: Equatable {
         let accountID: String
@@ -46,17 +76,25 @@ final class AgentAntigravityQuota {
         }
     }
 
-    static func credentialURLs(home: URL) -> [URL] {
-        credentialSources(home: home).map(\.url)
+    static func credentialURLs(home: URL, defaults: UserDefaults = .standard) -> [URL] {
+        credentialSources(home: home, defaults: defaults).map(\.url)
+    }
+
+    static func agyExecutable(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        let paths = [home.appending(path: ".local/bin/agy").path, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+            + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { "\($0)/agy" }
+        return paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
     }
 
     static func credentialSources(home: URL, defaults: UserDefaults = .standard) -> [CredentialSource] {
+        let quotaSource = AgentAntigravityQuotaSource.current(in: defaults)
+        guard quotaSource.includesT3 else { return [] }
         let fm = FileManager.default
         var sources: [CredentialSource] = []
         var seenPaths = Set<String>()
 
         let configured = AgentAccountRegistry.enabledAccounts(for: .antigravity, in: defaults, home: home)
-        for account in configured where !account.sourcePath.isEmpty {
+        for account in configured where !account.sourcePath.isEmpty && !account.isOfficialAntigravityCLI {
             let base = account.expandedURL
             let candidates = [
                 base.appending(path: "antigravity-oauth-token"),
@@ -74,8 +112,8 @@ final class AgentAntigravityQuota {
             }
         }
 
-        // Fallback if registry had no enabled disk paths yet
-        if sources.isEmpty {
+        // Fallback only when no Antigravity accounts are configured in the registry yet
+        if sources.isEmpty && configured.isEmpty {
             let root = home.appending(path: ".t3/userdata/providers/antigravity")
             let profiles = ((try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [])
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -87,10 +125,6 @@ final class AgentAntigravityQuota {
                     let label = profiles.count == 1 ? "Antigravity" : "Antigravity \(index + 1)"
                     sources.append(CredentialSource(accountID: "t3:antigravity:\(profile.lastPathComponent)", label: label, url: file))
                 }
-            }
-            let standalone = home.appending(path: ".gemini/jetski-standalone-oauth-token")
-            if fm.fileExists(atPath: standalone.path), seenPaths.insert(standalone.path).inserted {
-                sources.append(CredentialSource(accountID: "default:antigravity-standalone", label: "Antigravity", url: standalone))
             }
         }
 
@@ -123,19 +157,23 @@ final class AgentAntigravityQuota {
     private static let quotaCacheDefaultsKey = "notchAgentsAntigravityQuotaCache"
 
     private let home: URL
+    private let defaults: UserDefaults
     private let queue: DispatchQueue
     private let changed: (AgentLimits) -> Void
     private let session: URLSession
     private var stopped = false
     private var inFlightAccounts = Set<String>()
     private var lastPoll = Date.distantPast
+    private var lastCLIPoll = Date.distantPast
     private var caches: [String: TokenCache] = [:]
     private var lastFileModified: [String: Date] = [:]
     private var hydratedCache = false
+    private var cliProcess: Process?
 
     init(queue: DispatchQueue, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+         defaults: UserDefaults = .standard,
          configuration: URLSessionConfiguration? = nil, changed: @escaping (AgentLimits) -> Void) {
-        self.home = home; self.queue = queue; self.changed = changed
+        self.home = home; self.defaults = defaults; self.queue = queue; self.changed = changed
         let config = configuration ?? URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 10
@@ -145,6 +183,8 @@ final class AgentAntigravityQuota {
 
     func stop() {
         stopped = true
+        if let cliProcess, cliProcess.isRunning { cliProcess.terminate() }
+        cliProcess = nil
         session.invalidateAndCancel()
         caches.removeAll()
         inFlightAccounts.removeAll()
@@ -154,10 +194,19 @@ final class AgentAntigravityQuota {
 
     func poll(now: Date, force: Bool = false) {
         guard !stopped else { return }
-        let sources = Self.credentialSources(home: home)
+        let cliAccount = Self.cliAccount(home: home, defaults: defaults)
+        let sources = Self.credentialSources(home: home, defaults: defaults).filter { $0.accountID != cliAccount?.id }
         if !hydratedCache {
             hydratedCache = true
-            deliverCachedLimits(for: sources)
+            var cachedTargets: [(accountID: String, label: String)] = sources.map { ($0.accountID, $0.label) }
+            if let cliAccount {
+                cachedTargets.append((cliAccount.id, cliAccount.label))
+            }
+            deliverCachedLimits(for: cachedTargets)
+        }
+        if let cliAccount, force || now.timeIntervalSince(lastCLIPoll) >= 300 {
+            lastCLIPoll = now
+            pollCLI(account: cliAccount)
         }
         let anyFileChanged = sources.contains { source in
             guard let mtime = (try? source.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return false }
@@ -173,17 +222,101 @@ final class AgentAntigravityQuota {
         }
     }
 
-    private func deliverCachedLimits(for sources: [CredentialSource]) {
+    static func cliAccount(home: URL, defaults: UserDefaults = .standard) -> AgentAccount? {
+        guard AgentAntigravityQuotaSource.current(in: defaults).includesOfficialCLI else { return nil }
+        let enabled = AgentAccountRegistry.enabledAccounts(for: .antigravity, in: defaults, home: home)
+        if let official = enabled.first(where: { $0.isOfficialAntigravityCLI }) {
+            return official
+        }
+        return enabled.first(where: { !$0.isT3Antigravity })
+    }
+
+    /// Only structured command output is accepted, never a model's response text.
+    /// Emits clean `Session` (5h) and `Week` (weekly) windows with `scope: nil`,
+    /// matching Codex's compact readout format.
+    static func cliLimits(_ data: Data, account: AgentAccount, observedAt: Date) -> AgentLimits? {
+        guard data.count <= 1 << 20,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              root["status"] as? String == "SUCCESS",
+              let command = root["command"] as? [String: Any], command["name"] as? String == "usage",
+              let payload = command["data"] as? [String: Any],
+              let groups = payload["groups"] as? [[String: Any]] else { return nil }
+        var windows: [AgentLimitWindow] = []
+        var seen = Set<String>()
+        for group in groups {
+            guard let buckets = group["buckets"] as? [[String: Any]] else { continue }
+            for bucket in buckets {
+                guard let id = bucket["id"] as? String, ["gemini-5h", "gemini-weekly"].contains(id),
+                      let remaining = bucket["remaining_fraction"] as? NSNumber,
+                      CFGetTypeID(remaining) != CFBooleanGetTypeID(),
+                      remaining.doubleValue.isFinite, (0...1).contains(remaining.doubleValue),
+                      let window = bucket["window"] as? String,
+                      seen.insert(id).inserted else { continue }
+                let reset = (bucket["reset_time"] as? String).flatMap(AgentTimestamp.parse)
+                windows.append(AgentLimitWindow(id: "antigravity.cli.\(id)",
+                    kind: window == "weekly" ? .weekly : (window == "5h" ? .session : .other),
+                    minutes: window == "weekly" ? 10_080 : (window == "5h" ? 300 : nil),
+                    scope: nil, usedPercent: (1 - remaining.doubleValue) * 100,
+                    resetsAt: reset.flatMap { $0 > observedAt ? $0 : nil }))
+            }
+        }
+        guard !windows.isEmpty else { return nil }
+        windows.sort { ($0.minutes ?? .max) < ($1.minutes ?? .max) }
+        return AgentLimits(provider: .antigravity, windows: windows, observedAt: observedAt,
+                           source: .account, accountID: account.id, accountLabel: account.label)
+    }
+
+    private func pollCLI(account: AgentAccount) {
+        guard !stopped, cliProcess == nil,
+              let executable = Self.agyExecutable(home: home) else { return }
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"]
+        process.currentDirectoryURL = home
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return }
+        cliProcess = process
+        // Both the CLI timeout and a parent watchdog bound the request. Reading
+        // stdout off the service queue keeps the panel responsive and drains pipes.
+        queue.asyncAfter(deadline: .now() + 35) { [weak self, weak process] in
+            guard let self, let process, self.cliProcess === process, process.isRunning else { return }
+            process.terminate()
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var data = Data()
+            while let chunk = try? output.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
+                if data.count + chunk.count > 1 << 20 { process.terminate(); break }
+                data.append(chunk)
+            }
+            process.waitUntilExit()
+            let result = process.terminationStatus == 0
+                ? Self.cliLimits(data, account: account, observedAt: Date()) : nil
+            self?.queue.async { [weak self] in
+                guard let self, !self.stopped, self.cliProcess === process else { return }
+                self.cliProcess = nil
+                // Failures preserve the prior reading's timestamp, so stale
+                // limits never appear to be a successful refresh.
+                guard let result else { return }
+                self.saveCachedLimits(result)
+                self.changed(result)
+            }
+        }
+    }
+
+    private func deliverCachedLimits(for targets: [(accountID: String, label: String)]) {
         guard let data = UserDefaults.standard.data(forKey: Self.quotaCacheDefaultsKey),
               let saved = try? JSONDecoder().decode([String: CachedAccountLimits].self, from: data) else { return }
-        for source in sources {
-            guard let entry = saved[source.accountID] else { continue }
+        for target in targets {
+            guard let entry = saved[target.accountID] else { continue }
             let windows = entry.windows.map {
                 AgentLimitWindow(
                     id: $0.id,
                     kind: AgentLimitWindow.Kind(rawValue: $0.kind) ?? .other,
                     minutes: $0.minutes,
-                    scope: $0.scope,
+                    scope: nil,
                     usedPercent: $0.usedPercent,
                     resetsAt: $0.resetsAt,
                     disabled: $0.disabled
@@ -195,8 +328,8 @@ final class AgentAntigravityQuota {
                 windows: windows,
                 observedAt: entry.observedAt,
                 source: .account,
-                accountID: source.accountID,
-                accountLabel: source.label
+                accountID: target.accountID,
+                accountLabel: target.label
             ))
         }
     }

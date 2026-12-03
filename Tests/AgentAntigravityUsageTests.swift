@@ -16,7 +16,73 @@ enum AgentAntigravityUsageTests {
     private static func hex(_ data: Data) -> String { "X'" + data.map { String(format: "%02x", $0) }.joined() + "'" }
 
     static func run(_ suite: TestSuite) {
+        cliQuota(suite)
         do { try database(suite) } catch { suite.expect(false, "Antigravity database fixtures: \(error)") }
+    }
+
+    private static func cliQuota(_ suite: TestSuite) {
+        let account = AgentAccount(id: AgentAccountRegistry.officialAntigravityCLIID, provider: .antigravity,
+                                   label: "Antigravity (Official CLI)", sourcePath: "~/.gemini")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let fixture = Data(#"""
+        {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+          {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.78,"reset_time":"2030-01-01T00:00:00Z"},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]},
+          {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":0.55},
+            {"id":"invalid","window":"5h","remaining_fraction":2},
+            {"id":"boolean","window":"5h","remaining_fraction":true}]}]}}}
+        """#.utf8)
+        let reading = AgentAntigravityQuota.cliLimits(fixture, account: account, observedAt: now)
+        suite.expect(reading?.accountID == account.id && reading?.accountLabel == "Antigravity (Official CLI)",
+                     "CLI quota is attributed to the concrete official CLI account")
+        suite.expect(reading?.windows.count == 2 && reading?.observedAt == now,
+                     "CLI quota shows only Gemini five-hour and weekly buckets, excluding Claude/GPT")
+        let session = reading?.windows.first
+        let weekly = reading?.windows.last
+        suite.expect(session?.kind == .session && session?.minutes == 300 && session?.scope == nil && session?.resetsAt == nil,
+                     "Session window comes first with clean nil scope and strips epoch reset sentinel")
+        suite.expect(weekly?.kind == .weekly && weekly?.minutes == 10_080 && weekly?.scope == nil
+                     && abs((weekly?.usedPercent ?? -1) - 22) < 0.001 && weekly?.resetsAt != nil,
+                     "Week window converts remaining fraction to used percent with clean nil scope and valid reset")
+        suite.expect(AgentAntigravityQuota.cliLimits(Data(#"{"status":"ERROR"}"#.utf8), account: account, observedAt: now) == nil,
+                     "failed commands cannot publish fresh limits")
+        suite.expect(AgentAntigravityQuota.cliLimits(Data(#"{"status":"SUCCESS","response":"78%"}"#.utf8), account: account, observedAt: now) == nil,
+                     "unstructured model response cannot masquerade as quota")
+
+        // Verify explicit separation of Official CLI vs T3 quota sources.
+        let suiteName = "vorssaint.antigravity.quota.source.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let tempHome = FileManager.default.temporaryDirectory.appending(path: "vorssaint-ag-home-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tempHome.appending(path: ".gemini"), withIntermediateDirectories: true)
+        let t3Dir = tempHome.appending(path: ".t3/userdata/providers/antigravity/hash1/antigravity-acp")
+        try? FileManager.default.createDirectory(at: t3Dir, withIntermediateDirectories: true)
+        try? Data("{}".utf8).write(to: t3Dir.appending(path: "antigravity-oauth-token"))
+        defer { try? FileManager.default.removeItem(at: tempHome) }
+
+        let officialAccount = AgentAccount(id: AgentAccountRegistry.officialAntigravityCLIID, provider: .antigravity,
+                                           label: "Antigravity (Official CLI)", sourcePath: tempHome.appending(path: ".gemini").path)
+        let t3Account = AgentAccount(id: "t3:antigravity:hash1", provider: .antigravity,
+                                     label: "Antigravity 2", sourcePath: t3Dir.path, t3InstanceID: "antigravity_antigravity_2")
+        AgentAccountRegistry.save([t3Account, officialAccount], in: defaults)
+
+        defaults.set(AgentAntigravityQuotaSource.officialCLI.rawValue, forKey: DefaultsKey.notchAgentsAntigravityQuotaSource)
+        suite.expect(AgentAntigravityQuota.cliAccount(home: tempHome, defaults: defaults)?.id == officialAccount.id,
+                     "officialCLI selects the dedicated Official CLI account instead of hijacking T3 Antigravity 2")
+        suite.expect(AgentAntigravityQuota.credentialSources(home: tempHome, defaults: defaults).isEmpty,
+                     "officialCLI disables legacy T3 OAuth token polling")
+
+        defaults.set(AgentAntigravityQuotaSource.t3AndOfficial.rawValue, forKey: DefaultsKey.notchAgentsAntigravityQuotaSource)
+        suite.expect(AgentAntigravityQuota.cliAccount(home: tempHome, defaults: defaults)?.id == officialAccount.id
+                     && AgentAntigravityQuota.credentialSources(home: tempHome, defaults: defaults).map(\.accountID) == [t3Account.id],
+                     "t3AndOfficial keeps Official CLI and T3 token polling cleanly separated per account")
+
+        defaults.set(AgentAntigravityQuotaSource.t3Only.rawValue, forKey: DefaultsKey.notchAgentsAntigravityQuotaSource)
+        suite.expect(AgentAntigravityQuota.cliAccount(home: tempHome, defaults: defaults) == nil
+                     && AgentAntigravityQuota.credentialSources(home: tempHome, defaults: defaults).map(\.accountID) == [t3Account.id],
+                     "t3Only disables Official CLI polling and polls only T3 token accounts")
     }
 
     private static func database(_ suite: TestSuite) throws {

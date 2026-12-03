@@ -41,8 +41,18 @@ struct AgentAccount: Codable, Equatable, Identifiable {
     }
 
     var existsOnDisk: Bool {
-        guard !sourcePath.isEmpty else { return t3InstanceID != nil }
+        guard !sourcePath.isEmpty else { return t3InstanceID != nil || isOfficialAntigravityCLI }
         return FileManager.default.fileExists(atPath: expandedURL.path)
+    }
+
+    var isOfficialAntigravityCLI: Bool {
+        guard provider == .antigravity else { return false }
+        return id == AgentAccountRegistry.officialAntigravityCLIID
+            || (t3InstanceID == nil && sourcePath.hasSuffix("/.gemini"))
+    }
+
+    var isT3Antigravity: Bool {
+        provider == .antigravity && (t3InstanceID != nil || id.hasPrefix("t3:antigravity:"))
     }
 
     var customColor: Color? {
@@ -59,6 +69,8 @@ struct AgentAccount: Codable, Equatable, Identifiable {
 /// Discovers and persists multi-account configurations across Claude, Codex,
 /// Antigravity, and OpenCode, including multiple T3 Code provider instances.
 enum AgentAccountRegistry {
+    static let officialAntigravityCLIID = "default:antigravity-standalone"
+
     struct T3InstanceMetadata: Equatable {
         let instanceID: String
         let driver: String
@@ -192,14 +204,17 @@ enum AgentAccountRegistry {
             ))
         }
 
-        // 4. Standalone Antigravity (~/.gemini) if no T3 Antigravity or standalone token exists
+        // 4. Official Antigravity CLI (~/.gemini + `agy` binary) as its own concrete option
         let geminiToken = home.appending(path: ".gemini/jetski-standalone-oauth-token")
         let geminiBrain = home.appending(path: ".gemini/antigravity/brain")
-        if fm.fileExists(atPath: geminiToken.path) || fm.fileExists(atPath: geminiBrain.path) {
+        let geminiCLIBrain = home.appending(path: ".gemini/antigravity-cli/brain")
+        let hasOfficialCLI = AgentAntigravityQuota.agyExecutable(home: home) != nil
+        if hasOfficialCLI || fm.fileExists(atPath: geminiToken.path)
+            || fm.fileExists(atPath: geminiBrain.path) || fm.fileExists(atPath: geminiCLIBrain.path) {
             found.append(AgentAccount(
-                id: "default:antigravity-standalone",
+                id: officialAntigravityCLIID,
                 provider: .antigravity,
-                label: profileDirs.isEmpty ? "Antigravity" : "Antigravity (Standalone)",
+                label: hasOfficialCLI ? "Antigravity (Official CLI)" : (profileDirs.isEmpty ? "Antigravity" : "Antigravity (Standalone)"),
                 sourcePath: home.appending(path: ".gemini").path,
                 enabled: true,
                 isAutoDiscovered: true
@@ -241,6 +256,11 @@ enum AgentAccountRegistry {
             var merged = entry
             if entry.isAutoDiscovered, let fresh = auto.first(where: { $0.id == entry.id }) {
                 if merged.sourcePath.isEmpty { merged.sourcePath = fresh.sourcePath }
+                if entry.id == officialAntigravityCLIID,
+                   merged.label == "Antigravity (Standalone)" || merged.label == "Antigravity",
+                   fresh.label == "Antigravity (Official CLI)" {
+                    merged.label = fresh.label
+                }
                 if merged.t3InstanceID == nil {
                     merged.t3InstanceID = fresh.t3InstanceID
                 } else if entry.id.hasPrefix("t3:antigravity:"),

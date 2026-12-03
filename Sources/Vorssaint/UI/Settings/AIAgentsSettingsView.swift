@@ -34,6 +34,8 @@ struct AIAgentsSettingsView: View {
     @AppStorage(DefaultsKey.notchAgentsCodex) private var codex = true
     @AppStorage(DefaultsKey.notchAgentsOpenCode) private var opencode = true
     @AppStorage(DefaultsKey.notchAgentsAntigravity) private var antigravity = true
+    @AppStorage(DefaultsKey.notchAgentsAntigravityQuotaSource) private var antigravityQuotaSource = AgentAntigravityQuotaSource.officialCLI.rawValue
+    @AppStorage(DefaultsKey.notchAgentsShowAccountName) private var showAccountName = true
     @AppStorage(DefaultsKey.notchAgentsCardOrder) private var cardOrder = ""
     @AppStorage(DefaultsKey.notchAgentsHiddenCards) private var hiddenCards = ""
     @AppStorage(DefaultsKey.notchAgentsLimitDisplay) private var limitDisplay = NotchAgentLimitDisplay.remaining.rawValue
@@ -175,6 +177,52 @@ struct AIAgentsSettingsView: View {
                     .labelsHidden()
                     .frame(width: 200)
                 }
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show account in expanded view")
+                            .font(.subheadline.weight(.medium))
+                        Text("Display the active account name and quota source on expanded island cards so you can see which account is being fetched.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $showAccountName)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                if antigravity {
+                    Divider()
+                    let hasCLI = AgentAntigravityQuota.agyExecutable() != nil
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("Antigravity quota source")
+                                    .font(.subheadline.weight(.medium))
+                                Text(hasCLI ? "agy detected" : "agy not found")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(hasCLI ? .green : .secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background((hasCLI ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
+                            }
+                            Text("Use the official Antigravity CLI (agy /usage) as the concrete source, or optionally keep legacy T3 token polling enabled.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: $antigravityQuotaSource) {
+                            ForEach(AgentAntigravityQuotaSource.allCases) { source in
+                                Text(source.title).tag(source.rawValue)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 200)
+                        .onChange(of: antigravityQuotaSource) {
+                            AgentUsageService.shared.pageDidAppear()
+                        }
+                    }
+                }
             }
 
             SettingsCard(title: "Configured Accounts") {
@@ -272,6 +320,21 @@ struct AIAgentsSettingsView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(tint.opacity(0.13), in: Capsule())
+                    if account.isOfficialAntigravityCLI {
+                        Text("Official CLI")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.teal)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.teal.opacity(0.14), in: Capsule())
+                    } else if account.isT3Antigravity {
+                        Text("T3")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.secondary.opacity(0.12), in: Capsule())
+                    }
                     if isLive {
                         HStack(spacing: 3) {
                             Circle().fill(.green).frame(width: 5, height: 5)

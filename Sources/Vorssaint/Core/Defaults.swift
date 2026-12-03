@@ -850,6 +850,8 @@ enum DefaultsKey {
     static let notchAgentsDailyBudget = "notchAgentsDailyBudget"
     static let notchAgentsPriceUpdates = "notchAgentsPriceUpdates"
     static let notchAgentsAccounts = "notchAgentsAccounts"           // JSON [AgentAccount]
+    static let notchAgentsAntigravityQuotaSource = "notchAgentsAntigravityQuotaSource" // officialCLI | t3AndOfficial | t3Only
+    static let notchAgentsShowAccountName = "notchAgentsShowAccountName"
     static let notchAgentsLayoutConfig = "notchAgentsLayoutConfig"   // JSON NotchAgentLayoutConfig
     static let notchRecordingLiveActivity = "notchRecordingLiveActivity"
     static let notchFocusEnabled = "notchFocusEnabled"
@@ -1447,6 +1449,8 @@ enum Defaults {
         DefaultsKey.notchAgentsDailyBudget: 0.0,
         DefaultsKey.notchAgentsPriceUpdates: true,
         DefaultsKey.notchAgentsAccounts: "",
+        DefaultsKey.notchAgentsAntigravityQuotaSource: AgentAntigravityQuotaSource.officialCLI.rawValue,
+        DefaultsKey.notchAgentsShowAccountName: true,
         DefaultsKey.notchAgentsLayoutConfig: "",
         DefaultsKey.notchRecordingLiveActivity: true,
         DefaultsKey.notchFocusEnabled: true,

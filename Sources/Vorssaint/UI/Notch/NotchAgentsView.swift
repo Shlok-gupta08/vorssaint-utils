@@ -168,6 +168,7 @@ private struct NotchAgentLimitsCard: View {
     let now: Date
     let display: NotchAgentLimitDisplay
     let text: NotchAgentStrings
+    @AppStorage(DefaultsKey.notchAgentsShowAccountName) private var showAccountName = true
     @Environment(\.locale) private var locale
 
     private var activeLimits: AgentLimits? {
@@ -186,8 +187,24 @@ private struct NotchAgentLimitsCard: View {
     }
 
     private var cardTitle: String {
-        if let accountLabel, !accountLabel.isEmpty { return accountLabel }
+        if showAccountName {
+            if let accountLabel, !accountLabel.isEmpty { return accountLabel }
+            if let activeLabel = activeLimits?.accountLabel, !activeLabel.isEmpty { return activeLabel }
+        }
         return provider.displayName
+    }
+
+    private var accountSourceTag: String? {
+        guard showAccountName, provider == .antigravity else { return nil }
+        let resolvedID = accountID ?? activeLimits?.accountID
+        if resolvedID == AgentAccountRegistry.officialAntigravityCLIID
+            || activeLimits?.windows.first?.id.hasPrefix("antigravity.cli.") == true {
+            return "CLI"
+        }
+        if let resolvedID, resolvedID.hasPrefix("t3:antigravity:") {
+            return "T3"
+        }
+        return nil
     }
 
     private var cardTint: Color {
@@ -237,6 +254,7 @@ private struct NotchAgentLimitsCard: View {
                 NotchAgentCardHeader(title: cardTitle, symbol: provider.symbol, tint: cardTint,
                                      provider: provider) {
                     HStack(spacing: 4) {
+                        if let sourceTag = accountSourceTag { NotchAgentChip(text: sourceTag, tint: cardTint) }
                         if let plan = snapshot.plans[provider] { NotchAgentChip(text: plan.name, tint: cardTint) }
                         if isAccountWorking { NotchAgentPulse(tint: cardTint, size: 5) }
                     }
@@ -579,7 +597,8 @@ private struct NotchAgentLiveCard: View {
     }
 
     private func row(_ session: AgentLiveSession, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        let showAccount = UserDefaults.standard.object(forKey: DefaultsKey.notchAgentsShowAccountName) as? Bool ?? true
+        return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
                 NotchAgentGlyph(provider: session.provider, size: 9)
                 Text(session.project.isEmpty ? session.provider.displayName : session.project)
@@ -595,7 +614,7 @@ private struct NotchAgentLiveCard: View {
             // Tokens the agent wrote, as its own window counts them; every
             // call also reads the whole context again, which the tooltip and
             // the cost include.
-            Text([session.accountLabel ?? "",
+            Text([showAccount ? (session.accountLabel ?? "") : "",
                   AgentPricing.displayName(session.model),
                   session.tokens.output > 0 ? text.written(AgentFormat.tokens(session.tokens.output)) : "",
                   session.cost > 0 ? AgentFormat.cost(session.cost) : ""]
