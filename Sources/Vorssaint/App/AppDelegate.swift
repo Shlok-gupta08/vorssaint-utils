@@ -56,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // Register only after taking the lifetime-long opt-out above.
         ProcessInfo.processInfo.automaticTerminationSupportEnabled = true
         NSApp.setActivationPolicy(.accessory)
+        // Automatically back up prior version settings on upgrade, or seamlessly
+        // restore portable settings on a clean reinstall / cross-build migration.
+        SettingsBackup.performLaunchMigrationAndAutoBackup()
         // Before any window exists, so nothing is ever built with the wrong
         // appearance and then repainted.
         AppAppearanceController.shared.apply()
@@ -284,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        SettingsBackup.saveLatestSnapshotOnQuit()
         CommandBarService.shared.restoreBorrowedInputSource()
         if AppFeature.notch.isAvailable { NotchService.shared.stop(restoreCapture: false) }
         // Quitting properly means the start worked, whenever it happened.

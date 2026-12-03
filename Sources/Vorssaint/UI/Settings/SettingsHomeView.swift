@@ -252,8 +252,7 @@ struct SettingsHomeView: View {
                         : (lockScreenEnabled ? "Lock UI On" : "Off"),
                     statusActive: faceUnlockEnabled || lockScreenEnabled
                 ) {
-                    router.notchTabHint = "privacy"
-                    router.request(.init(.notch))
+                    router.request(.init(.lockScreen))
                 }
 
                 if AppFeature.notchAgents.isAvailable {

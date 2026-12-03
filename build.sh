@@ -913,6 +913,10 @@ if (( !DEV || !INSTALL )); then
 fi
 
 if (( INSTALL )); then
+    echo "▸ Backing up existing preferences before install…"
+    AUTO_BACKUP_DIR="$HOME/Library/Application Support/Vorssaint/Backups"
+    mkdir -p "$AUTO_BACKUP_DIR"
+    defaults export "$APP_BUNDLE_ID" "$AUTO_BACKUP_DIR/pre-install-$APP_BUNDLE_ID.plist" 2>/dev/null || true
     echo "▸ Installing into /Applications…"
     stop_process "$EXECUTABLE"
     # Remove the pre-rename apps so two menu bar items never coexist. Same bundle

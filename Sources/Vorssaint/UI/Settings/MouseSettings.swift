@@ -50,52 +50,58 @@ struct MouseSettings: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(l10n.s.tabMouse).font(.title2.bold())
-                    Text(FeatureStrings.settingsPages(l10n.language).mouseDescription)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 18) {
+                if !activeMouseFeatures.isEmpty {
+                    activeSummaryStrip
                 }
-                if !legendFeatures.isEmpty {
-                    legendCard
-                }
+
+                // Everyday scrolling & cursor feel first
                 if AppFeature.scrollInverter.isAvailable || AppFeature.scrollHorizontal.isAvailable {
                     scrollCard
                         .settingsSectionAnchor(.scrollDirection, cornerRadius: 16)
-                }
-                if AppFeature.focusFollowsMouse.isAvailable {
-                    focusFollowsMouseCard
-                        .settingsSectionAnchor(.focusFollowsMouse, cornerRadius: 16)
                 }
                 if AppFeature.smoothScroll.isAvailable {
                     smoothScrollCard
                         .settingsSectionAnchor(.smoothScroll, cornerRadius: 16)
                 }
-                if AppFeature.linearScroll.isAvailable {
-                    linearScrollCard
-                        .settingsSectionAnchor(.linearScroll, cornerRadius: 16)
-                }
                 if AppFeature.mouseAcceleration.isAvailable {
                     accelerationCard
                         .settingsSectionAnchor(.mouseAcceleration, cornerRadius: 16)
                 }
-                if AppFeature.mouseNavigation.isAvailable {
-                    navigationCard
-                        .settingsSectionAnchor(.mouseNavigation, cornerRadius: 16)
+
+                // Specialized pointer, side-button, and trackpad tools
+                if hasSpecializedTools {
+                    Text("Additional Mouse & Trackpad Tools")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                        .padding(.horizontal, 4)
+
+                    if AppFeature.middleClick.isAvailable {
+                        middleClickCard
+                            .settingsSectionAnchor(.middleClick, cornerRadius: 16)
+                    }
+                    if AppFeature.mouseNavigation.isAvailable {
+                        navigationCard
+                            .settingsSectionAnchor(.mouseNavigation, cornerRadius: 16)
+                    }
+                    if AppFeature.mouseButtonShortcuts.isAvailable {
+                        MouseButtonShortcutsSection()
+                    }
+                    if AppFeature.focusFollowsMouse.isAvailable {
+                        focusFollowsMouseCard
+                            .settingsSectionAnchor(.focusFollowsMouse, cornerRadius: 16)
+                    }
+                    if AppFeature.linearScroll.isAvailable {
+                        linearScrollCard
+                            .settingsSectionAnchor(.linearScroll, cornerRadius: 16)
+                    }
+                    if AppFeature.mouseClickDebounce.isAvailable {
+                        clickDebounceCard
+                            .settingsSectionAnchor(.mouseClickDebounce, cornerRadius: 16)
+                    }
                 }
-                if AppFeature.mouseButtonShortcuts.isAvailable {
-                    MouseButtonShortcutsSection()
-                }
-                if AppFeature.mouseClickDebounce.isAvailable {
-                    clickDebounceCard
-                        .settingsSectionAnchor(.mouseClickDebounce, cornerRadius: 16)
-                }
-                if AppFeature.middleClick.isAvailable {
-                    middleClickCard
-                        .settingsSectionAnchor(.middleClick, cornerRadius: 16)
-                }
+
                 if accessibilityNoteVisible {
                     SettingsCard(title: l10n.s.permissionRequired) {
                         PermissionRow(kind: .accessibility)
@@ -114,14 +120,28 @@ struct MouseSettings: View {
 
     // MARK: - Overview
 
-    /// The mouse features on this page, in page order, for the legend.
+    private var hasSpecializedTools: Bool {
+        AppFeature.middleClick.isAvailable
+            || AppFeature.mouseNavigation.isAvailable
+            || AppFeature.mouseButtonShortcuts.isAvailable
+            || AppFeature.focusFollowsMouse.isAvailable
+            || AppFeature.linearScroll.isAvailable
+            || AppFeature.mouseClickDebounce.isAvailable
+    }
+
+    /// The mouse features on this page, in display order.
     private var legendFeatures: [AppFeature] {
-        [.scrollInverter, .scrollHorizontal, .focusFollowsMouse, .smoothScroll, .linearScroll, .mouseAcceleration,
-         .mouseNavigation, .mouseButtonShortcuts, .mouseClickDebounce, .middleClick]
+        [.scrollInverter, .scrollHorizontal, .smoothScroll, .mouseAcceleration,
+         .middleClick, .mouseNavigation, .mouseButtonShortcuts, .focusFollowsMouse,
+         .linearScroll, .mouseClickDebounce]
             .filter(\.isAvailable)
     }
 
-    /// Whether the feature is switched on here, so the legend agrees with
+    private var activeMouseFeatures: [AppFeature] {
+        legendFeatures.filter(isOn)
+    }
+
+    /// Whether the feature is switched on here, so the summary agrees with
     /// the switches below.
     private func isOn(_ feature: AppFeature) -> Bool {
         switch feature {
@@ -139,38 +159,31 @@ struct MouseSettings: View {
         }
     }
 
-    /// Every feature with a light for on or off; clicking one lands on its
-    /// card, centered and lit, the same way a search result does.
-    private var legendCard: some View {
-        SettingsCard {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 4)], alignment: .leading, spacing: 2) {
-                ForEach(legendFeatures, id: \.self) { feature in
-                    let on = isOn(feature)
-                    Button {
-                        SettingsRouter.shared.request(feature.settingsDestination,
-                                                      sidebarFeature: feature)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(on ? Color.accentColor : Color.secondary.opacity(0.35))
-                                .frame(width: 8, height: 8)
-                            Text(feature.hubTitle(l10n.s, hub: hub))
-                                .font(.callout)
-                                .foregroundStyle(on ? .primary : .secondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.forward")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+    /// Compact 1-line summary of currently active mouse enhancements.
+    private var activeSummaryStrip: some View {
+        let green = PanelMetricColor.green(for: colorScheme)
+        let names = activeMouseFeatures.map { $0.hubTitle(l10n.s, hub: hub) }.joined(separator: " · ")
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(green)
+                .frame(width: 7, height: 7)
+            Text("\(activeMouseFeatures.count) active:")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+            Text(names)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(green.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(green.opacity(0.20), lineWidth: 1)
+        )
     }
 
     // MARK: - Scrolling

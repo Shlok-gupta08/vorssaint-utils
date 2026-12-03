@@ -7,12 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [3.5.0] - 2026-12-03
 
 ### Summary
-Vorssaint 3.5.0 introduces a ground-up redesigned Settings window built around 13 focused workspaces and a Home Command Center, adds sub-1-second convenience Face ID Unlock with an iOS Dynamic Island drop-down animation, upgrades Lock Screen Music & Lyrics across every language and non-notched displays, and cleanly separates Antigravity Official CLI quota tracking from T3 live activity.
+Vorssaint 3.5.0 introduces a ground-up redesigned Settings experience with 14 focused workspaces (including a standalone Lock Screen & Face ID workspace), a de-fragmented 3-tab Dynamic Island panel, an overhauled Features & Permissions manager with instant Installed / Not Installed filters, automatic pre-upgrade backup and cross-version settings migration, sub-1-second convenience Face ID Unlock, upgraded cross-language Lock Screen Music & Lyrics, and cleanly separated Antigravity Official CLI quota tracking vs T3 live activity.
 
-### Settings Redesign
-- Replaced the 70-row flat sidebar with **13 color-badged workspaces** organized into 4 clean groups (**Overview**, **Experience**, **Productivity**, **System**) with unified top headers and pill-tab navigation.
-- Added a **Home Command Center** featuring active feature metrics, live System Permissions health pills with 1-click grants, Core Experience status cards (including 1-click access to Face ID & Lock Screen), and universal `⌘F` search with workspace breadcrumbs.
-- Added instant inline multi-token search directly inside the **Features** hub.
+### Settings Redesign & Migration
+- Replaced the 70-row flat sidebar with **14 color-badged workspaces** organized into 4 clean groups (**Overview**, **Experience**, **Productivity**, **System**) with unified top headers and pill-tab navigation.
+- Promoted **Lock Screen & Face ID** into its own top-level workspace under **Experience** instead of burying it inside Dynamic Island sub-menus.
+- De-fragmented **Dynamic Island** settings from 10 nested sub-menus into **3 flat pill tabs** (**Basics & Look**, **Activities & Alerts**, **Pages & Buttons**) with everyday controls up front and power-user routing tucked cleanly inside collapsible disclosures.
+- Rebuilt the **Features & Permissions** hub with live **All / Installed / Not Installed** filter pills, distinct installed icon tiles and green status pills, instant multi-token search, and a compact **Presets & Bulk** menu.
+- Decluttered **General**, **Mouse & Trackpad**, **Quick Tools**, and **Advanced** pages by removing duplicate legacy sections (redundant Keep Awake shortcut, duplicate Mic Mute section, and 10-row mouse legend wall) and migrating Quick Tools & Advanced to modern cards.
+- Added **Automatic Pre-Upgrade Backup & Cross-Version Settings Migration**: reinstalling or upgrading automatically backs up existing preferences, seamlessly re-imports saved settings on fresh installs (including across Release and Developer builds and older/newer backup versions or raw macOS `.plist` files), migrates legacy renamed keys, and keeps versioned 1-click restore snapshots in **Advanced → Backups**.
 
 ### Dynamic Island, Face ID & Lock Screen
 - Added opt-in **Convenience Face ID Unlock** powered by an on-device INT8 CoreML SFace model (~3ms on Apple Neural Engine) with GPU low-light compensation, Fast (~0.5s) and Liveness modes, instant wake/lid-open scanning, deliberate-lock notch-hover activation, and a buttery iOS Dynamic Island Face ID drop-down & checkmark animation (on both notched and floating displays).

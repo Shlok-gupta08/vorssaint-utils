@@ -412,11 +412,6 @@ struct SettingsView: View {
     private func requestSearchItem(_ suggestion: SettingsSearchSuggestion) {
         activeSearchIndex = nil
         let routed = SettingsSearchSupport.route(for: suggestion)
-        let titleLower = suggestion.title.lowercased()
-        if routed.destination.page == .notch,
-           titleLower.contains("face id") || titleLower.contains("face unlock") || titleLower.contains("lock screen") {
-            router.notchTabHint = "privacy"
-        }
         router.request(routed.destination, targetFeature: routed.targetFeature,
                        sidebarFeature: suggestion.item.feature)
     }
@@ -477,6 +472,8 @@ struct SettingsView: View {
             switch router.page {
             case .home:
                 SettingsHomeView(onFocusSearch: { sidebarSearchFocused = true })
+            case .lockScreen:
+                LockScreenFaceIDSettingsView()
             case .general:
                 if let anchor = router.destination.sectionAnchor,
                    [.panelConfiguration, .mixer, .soundOutputSwitcher,

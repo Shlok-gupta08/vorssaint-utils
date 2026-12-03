@@ -14,7 +14,9 @@ struct FeatureHubSettings: View {
     @ObservedObject private var features = FeatureRuntime.shared
     @ObservedObject private var router = SettingsRouter.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var tab: Tab = .features
+    @State private var installFilter: InstallFilter = .all
     @State private var searchQuery = ""
     @FocusState private var searchFocused: Bool
     @State private var confirmingPreset: FeaturePreset?
@@ -28,7 +30,6 @@ struct FeatureHubSettings: View {
     @State private var highlightedFeature: AppFeature?
     @State private var expandedGroups = Set(FeatureGroup.allCases)
     @State private var islandExtensionsExpanded = true
-    @State private var presetsExpanded = true
     /// Installed switches never once turned on, read when the page appears
     /// and after every install change rather than on every redraw.
     @State private var neverUsed: [AppFeature] = []
@@ -38,20 +39,126 @@ struct FeatureHubSettings: View {
     /// Below this, the offer would be more to read than it saves.
     private static let neverUsedMinimum = 3
 
-    private enum Tab { case features, permissions }
+    private enum Tab: Hashable { case features, permissions }
+
+    private enum InstallFilter: String, CaseIterable, Identifiable {
+        case all
+        case installed
+        case notInstalled
+
+        var id: String { rawValue }
+    }
 
     private var hub: FeatureHubStrings { FeatureStrings.hub(l10n.language) }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            content
-                .onAppear {
-                    refreshNeverUsed()
-                    revealPendingFeatureTarget(using: proxy)
-                }
-                .onChange(of: router.requestID) { _, _ in revealPendingFeatureTarget(using: proxy) }
-                .onChange(of: features.revision) { _, _ in refreshNeverUsed() }
+        VStack(spacing: 0) {
+            hubHeader
+            Divider()
+            ScrollViewReader { proxy in
+                content
+                    .onAppear {
+                        refreshNeverUsed()
+                        revealPendingFeatureTarget(using: proxy)
+                    }
+                    .onChange(of: router.requestID) { _, _ in revealPendingFeatureTarget(using: proxy) }
+                    .onChange(of: features.revision) { _, _ in refreshNeverUsed() }
+            }
         }
+    }
+
+    private var hubHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                SettingsSidebarIconTile(symbol: "square.grid.2x2.fill", tint: .purple, size: 32, symbolSize: 15)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(hub.pageTitle)
+                            .font(.system(size: 18, weight: .bold))
+                        Text("\(features.availableCount) / \(features.installableCount) installed")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                    Text(tab == .features ? hub.intro : hub.permissionsIntro)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                if tab == .features {
+                    Menu {
+                        Menu(hub.presetsTitle) {
+                            ForEach(FeaturePreset.allCases) { preset in
+                                Button {
+                                    confirmingPreset = preset
+                                } label: {
+                                    Label(presetName(preset), systemImage: preset.symbolName)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button(hub.installAllButton) {
+                            FeatureRuntime.shared.setAllAvailable(true)
+                        }
+                        .disabled(features.availableCount == features.installableCount)
+                        Button(hub.uninstallAllButton) {
+                            FeatureRuntime.shared.setAllAvailable(false)
+                        }
+                        .disabled(features.availableCount == 0)
+                    } label: {
+                        Label("Presets & Bulk", systemImage: "slider.horizontal.3")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+
+            HStack(spacing: 6) {
+                hubTabPill(.features, title: hub.tabFeatures, icon: "square.grid.2x2")
+                hubTabPill(.permissions, title: hub.tabPermissions, icon: "hand.raised")
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+    }
+
+    private func hubTabPill(_ value: Tab, title: String, icon: String) -> some View {
+        let selected = tab == value
+        return Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                tab = value
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.primary.opacity(0.75))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var content: some View {
@@ -60,34 +167,19 @@ struct FeatureHubSettings: View {
         // card came into view: scrolling stalled for up to a second, and the
         // layout could keep redoing itself until Settings froze.
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(hub.pageTitle).font(.title2.bold())
-                    Text(tab == .features ? hub.intro : hub.permissionsIntro)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Picker(hub.pageTitle, selection: $tab) {
-                    Text(hub.tabFeatures).tag(Tab.features)
-                    Text(hub.tabPermissions).tag(Tab.permissions)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+            LazyVStack(alignment: .leading, spacing: 18) {
                 // The restart notice comes first, whichever tab is open:
                 // uninstalling anything makes it impossible to miss.
                 if features.needsRestartToUnload {
                     restartCard
                 }
                 if tab == .features {
-                    featureSearchBar
-                    if isSearching {
+                    filterAndSearchToolbar
+                    neverUsedCard
+                    if isFilteringOrSearching {
                         filteredFeatureResults
                     } else {
-                        summaryCard
-                        neverUsedCard
                         dynamicIslandCard
-                        presetsCard
                         ForEach(FeatureGroup.allCases.filter { $0 != .dynamicIsland }, id: \.self) { group in
                             groupCard(group)
                         }
@@ -105,7 +197,7 @@ struct FeatureHubSettings: View {
                     }
                 }
             }
-            .frame(maxWidth: 760)
+            .frame(maxWidth: 780)
             .frame(maxWidth: .infinity)
             .padding(22)
         }
@@ -134,6 +226,7 @@ struct FeatureHubSettings: View {
         router.consumeFeatureTarget(id: request.id)
         revealID = request.id
         if tab == .permissions { tab = .features }
+        if installFilter != .all { installFilter = .all }
         if !searchQuery.isEmpty { searchQuery = "" }
         if request.feature.group == .dynamicIsland {
             if request.feature != .notch { islandExtensionsExpanded = true }
@@ -191,10 +284,27 @@ struct FeatureHubSettings: View {
     }
 
     private var isSearching: Bool { !searchTokens.isEmpty }
+    private var isFilteringOrSearching: Bool { isSearching || installFilter != .all }
+
+    private var installedTotalCount: Int {
+        AppFeature.allCases.filter(\.isAvailable).count
+    }
+
+    private var notInstalledTotalCount: Int {
+        AppFeature.allCases.count - installedTotalCount
+    }
+
+    private func matchesInstallFilter(_ feature: AppFeature) -> Bool {
+        switch installFilter {
+        case .all: return true
+        case .installed: return feature.isAvailable
+        case .notInstalled: return !feature.isAvailable
+        }
+    }
 
     private func matchingFeatures(in group: FeatureGroup) -> [AppFeature] {
         let tokens = searchTokens
-        let members = AppFeature.features(in: group)
+        let members = AppFeature.features(in: group).filter(matchesInstallFilter)
         guard !tokens.isEmpty else { return members }
         let groupName = groupTitle(group)
         let s = l10n.s
@@ -215,13 +325,75 @@ struct FeatureHubSettings: View {
         FeatureGroup.allCases.reduce(0) { $0 + matchingFeatures(in: $1).count }
     }
 
+    private var filterAndSearchToolbar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            featureSearchBar
+            HStack(spacing: 8) {
+                filterPill(.all,
+                           title: "All",
+                           count: AppFeature.allCases.count,
+                           dotColor: nil)
+                filterPill(.installed,
+                           title: "Installed",
+                           count: installedTotalCount,
+                           dotColor: PanelMetricColor.green(for: colorScheme))
+                filterPill(.notInstalled,
+                           title: "Not Installed",
+                           count: notInstalledTotalCount,
+                           dotColor: Color.secondary.opacity(0.55))
+                Spacer(minLength: 8)
+                InstalledShareBar(installed: features.availableCount, total: features.installableCount)
+                    .controlSize(.small)
+                    .frame(width: 96)
+            }
+        }
+    }
+
+    private func filterPill(_ filter: InstallFilter, title: String, count: Int, dotColor: Color?) -> some View {
+        let selected = installFilter == filter
+        return Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                installFilter = filter
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06),
+                                in: Capsule())
+            }
+            .foregroundStyle(selected ? Color.accentColor : .primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(selected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
+                        in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(selected ? Color.accentColor.opacity(0.5) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var featureSearchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
 
-            TextField("Search features…", text: $searchQuery)
+            TextField("Search features by name, category, or keyword…", text: $searchQuery)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
                 .accessibilityLabel("Search features")
@@ -270,21 +442,44 @@ struct FeatureHubSettings: View {
         if matchedGroups.isEmpty {
             SettingsCard {
                 VStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
+                    Image(systemName: isSearching ? "magnifyingglass" : "checkmark.seal")
                         .font(.system(size: 26, weight: .light))
                         .foregroundStyle(.secondary)
-                    Text("No features matching \"\(trimmedSearchQuery)\"")
-                        .font(.headline)
-                    Text("Try searching by feature name, category, or keyword such as Dynamic Island, Lyrics, Clipboard, or Audio.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 360)
-                    Button("Clear Search") {
-                        searchQuery = ""
+                    if isSearching {
+                        Text("No features matching \"\(trimmedSearchQuery)\"")
+                            .font(.headline)
+                        Text("Try a different search term or switch the filter back to All.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+                    } else if installFilter == .installed {
+                        Text("No features installed yet")
+                            .font(.headline)
+                        Text("Switch to Not Installed or choose a preset from Presets & Bulk to enable features.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+                    } else {
+                        Text("All available features are installed")
+                            .font(.headline)
+                        Text("Nothing is left uninstalled right now.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    HStack(spacing: 8) {
+                        if isSearching {
+                            Button("Clear Search") { searchQuery = "" }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                        if installFilter != .all {
+                            Button("Show All Features") { installFilter = .all }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                        }
+                    }
                     .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity)
@@ -304,7 +499,7 @@ struct FeatureHubSettings: View {
                             )
                             .id(feature)
                             if feature != entry.features.last {
-                                Divider().padding(.leading, 8)
+                                Divider().padding(.leading, 48)
                             }
                         }
                     }
@@ -317,7 +512,7 @@ struct FeatureHubSettings: View {
     private var restartCard: some View {
         HStack(spacing: 12) {
             Image(systemName: "arrow.clockwise.circle.fill")
-                .font(.system(size: 24))
+                .font(.system(size: 22))
                 .foregroundStyle(Color.accentColor)
             Text(hub.restartNote)
                 .font(.callout)
@@ -327,66 +522,61 @@ struct FeatureHubSettings: View {
                 FeatureRuntime.shared.relaunchApp()
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.small)
         }
-        .padding(16)
+        .padding(14)
         .background(Color.accentColor.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    /// The tally as a bar, with the two bulk actions beside it.
-    private var summaryCard: some View {
-        SettingsCard {
-            HStack(spacing: 12) {
-                Text(String(format: hub.activeCountFormat,
-                            features.availableCount, features.installableCount))
-                    .font(.headline)
-                Spacer(minLength: 12)
-                Button(hub.installAllButton) {
-                    FeatureRuntime.shared.setAllAvailable(true)
-                }
-                .disabled(features.availableCount == features.installableCount)
-                Button(hub.uninstallAllButton) {
-                    FeatureRuntime.shared.setAllAvailable(false)
-                }
-                .disabled(features.availableCount == 0)
-            }
-            InstalledShareBar(installed: features.availableCount, total: features.installableCount)
-        }
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     /// Installed switches that were never once turned on, offered as one
-    /// batch. People come to this page to manage the app, so the offer waits
-    /// here instead of interrupting anywhere else. Keep ends it for these
-    /// features, and Undo puts back exactly what left.
+    /// compact strip. Keep ends it for these features, and Undo puts back
+    /// exactly what left.
     @ViewBuilder
     private var neverUsedCard: some View {
         if !recentlyUninstalled.isEmpty {
-            SettingsCard {
-                HStack(spacing: 12) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.green)
-                        .accessibilityHidden(true)
-                    Text(hub.footerNote)
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 12)
-                    Button(l10n.s.menuUndo, action: undoNeverUsedUninstall)
-                }
-            }
-        } else if neverUsed.count >= Self.neverUsedMinimum {
-            SettingsCard(title: hub.neverUsedTitle) {
-                Text(String(format: hub.neverUsedMessageFormat,
-                            neverUsed.map { $0.hubTitle(l10n.s, hub: hub) }.joined(separator: ", ")))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.green)
+                    .accessibilityHidden(true)
+                Text(hub.footerNote)
+                    .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    Button(hub.neverUsedKeep, action: keepNeverUsed)
-                    Button(hub.neverUsedUninstall, action: uninstallNeverUsed)
-                }
+                Spacer(minLength: 12)
+                Button(l10n.s.menuUndo, action: undoNeverUsedUninstall)
+                    .controlSize(.small)
             }
+            .padding(12)
+            .background(Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else if neverUsed.count >= Self.neverUsedMinimum, !isSearching {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(neverUsed.count) installed features have never been turned on")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text(neverUsed.prefix(4).map { $0.hubTitle(l10n.s, hub: hub) }.joined(separator: ", ")
+                         + (neverUsed.count > 4 ? " +\(neverUsed.count - 4) more" : ""))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button(hub.neverUsedKeep, action: keepNeverUsed)
+                    .controlSize(.small)
+                Button(hub.neverUsedUninstall, action: uninstallNeverUsed)
+                    .controlSize(.small)
+            }
+            .padding(12)
+            .background(Color.orange.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.22), lineWidth: 1)
+            )
         }
     }
 
@@ -428,45 +618,11 @@ struct FeatureHubSettings: View {
         }
     }
 
-    /// Three one-click starting points. Nobody arrives wanting 67 decisions;
-    /// a preset shapes the app in one move and everything else stays one
-    /// click away in the list below.
-    private var presetsCard: some View {
-        SettingsCard {
-            DisclosureGroup(hub.presetsTitle, isExpanded: $presetsExpanded) {
-                if presetsExpanded {
-                    HStack(alignment: .top, spacing: 10) {
-                        ForEach(FeaturePreset.allCases) { preset in
-                            PresetCard(preset: preset,
-                                       name: presetName(preset),
-                                       caption: presetDescription(preset),
-                                       applyTitle: hub.presetApplyButton) {
-                                confirmingPreset = preset
-                            }
-                        }
-                    }
-                    Text(hub.presetsCaption)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
     private func presetName(_ preset: FeaturePreset) -> String {
         switch preset {
         case .essential: return hub.presetEssentialName
         case .windows: return hub.presetWindowsName
         case .battery: return hub.presetBatteryName
-        }
-    }
-
-    private func presetDescription(_ preset: FeaturePreset) -> String {
-        switch preset {
-        case .essential: return hub.presetEssentialDesc
-        case .windows: return hub.presetWindowsDesc
-        case .battery: return hub.presetBatteryDesc
         }
     }
 
@@ -491,7 +647,7 @@ struct FeatureHubSettings: View {
                                           isHighlighted: highlightedFeature == feature)
                                 .id(feature)
                             if feature != members.last {
-                                Divider().padding(.leading, 8)
+                                Divider().padding(.leading, 48)
                             }
                         }
                     }
@@ -524,7 +680,7 @@ struct FeatureHubSettings: View {
                             )
                             .id(feature)
                             if feature != members.last {
-                                Divider().padding(.leading, 8)
+                                Divider().padding(.leading, 48)
                             }
                         }
                     }
@@ -555,10 +711,10 @@ struct FeatureHubSettings: View {
             Spacer(minLength: 12)
             Text("\(installed)/\(total)")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(installed > 0 ? .primary : .secondary)
             InstalledShareBar(installed: installed, total: total)
                 .controlSize(.small)
-                .frame(width: 64)
+                .frame(width: 60)
         }
     }
 
@@ -604,52 +760,15 @@ private struct InstalledShareBar: View {
     }
 }
 
-// MARK: - Preset card
-
-private struct PresetCard: View {
-    let preset: FeaturePreset
-    let name: String
-    let caption: String
-    let applyTitle: String
-    let onApply: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: preset.symbolName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 34, height: 34)
-                .background(Color.accentColor.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            Text(name)
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1)
-            Text(caption)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Spacer(minLength: 0)
-            Button(applyTitle, action: onApply)
-                .controlSize(.small)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 138, alignment: .topLeading)
-        .background(Color.primary.opacity(0.05),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name). \(caption)")
-    }
-}
-
 // MARK: - Feature row
 
-/// Icon, name and one line about the feature; small icons for the
-/// permissions it can use and what it keeps alive; and the install switch.
-/// An installed feature with a page of its own opens it from the row.
+/// Icon tile, clear installed vs not-installed status, one-line description,
+/// compact info popover for permissions/energy, and the install switch.
+/// An installed feature with a page of its own opens it directly from the row.
 private struct FeatureHubRow: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var features = FeatureRuntime.shared
+    @Environment(\.colorScheme) private var colorScheme
     @State private var confirmingExtensions = false
     @State private var hovering = false
     @State private var showingMetadata = false
@@ -721,7 +840,7 @@ private struct FeatureHubRow: View {
                     SettingsRouter.shared.request(feature.settingsDestination,
                                                   sidebarFeature: feature)
                 } label: {
-                    rowContent(showsChevron: true)
+                    rowContent(showsConfigure: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
@@ -729,16 +848,16 @@ private struct FeatureHubRow: View {
                 .accessibilityAddTraits(.isLink)
                 .accessibilityRemoveTraits(.isButton)
             } else {
-                rowContent(showsChevron: false)
+                rowContent(showsConfigure: false)
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(accessibilityTitle). \(feature.hubDescription(hub))")
                     .opacity(unsupportedReason == nil ? 1 : 0.4)
                     .saturation(unsupportedReason == nil ? 1 : 0)
             }
-            metadata
+            metadataButton
             installSwitch
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
         .padding(.horizontal, 8)
         .background(rowFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onHover { hovering = $0 }
@@ -754,24 +873,40 @@ private struct FeatureHubRow: View {
     }
 
     private var rowFill: Color {
-        if isHighlighted { return Color.accentColor.opacity(0.10) }
+        if isHighlighted { return Color.accentColor.opacity(0.12) }
         return hovering && opensSettings ? Color.primary.opacity(0.04) : Color.clear
     }
 
-    private func rowContent(showsChevron: Bool) -> some View {
-        HStack(spacing: 12) {
+    private func rowContent(showsConfigure: Bool) -> some View {
+        let green = PanelMetricColor.green(for: colorScheme)
+        return HStack(spacing: 11) {
+            Image(systemName: feature.symbolName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(installed ? Color.accentColor : Color.secondary.opacity(0.65))
+                .frame(width: 28, height: 28)
+                .background(
+                    (installed ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.05)),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(feature.hubTitle(l10n.s, hub: hub))
+                        .font(.system(size: 13, weight: installed ? .semibold : .regular))
                         .foregroundStyle(installed ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                    if feature == .notch {
-                        Text(hub.experimentalBadge.uppercased())
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .foregroundStyle(.orange)
-                            .background(Capsule().fill(Color.orange.opacity(0.14)))
-                            .accessibilityHidden(true)
+                    if installed {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(green)
+                                .frame(width: 5, height: 5)
+                            Text("Installed")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(green)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(green.opacity(0.12), in: Capsule())
+                        .accessibilityHidden(true)
                     }
                     if feature.isBeta {
                         Text(l10n.s.betaBadge)
@@ -785,35 +920,48 @@ private struct FeatureHubRow: View {
                 }
                 Text(feature.hubDescription(hub))
                     .font(.caption)
-                    .foregroundStyle(installed ? Color.secondary : Color.secondary.opacity(0.7))
+                    .foregroundStyle(installed ? Color.secondary : Color.secondary.opacity(0.65))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            if showsChevron {
-                Image(systemName: "chevron.forward")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+            if showsConfigure {
+                HStack(spacing: 3) {
+                    Text("Configure")
+                        .font(.system(size: 11, weight: .medium))
+                    Image(systemName: "chevron.forward")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(hovering ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    (hovering ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.04)),
+                    in: Capsule()
+                )
+                .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    /// Use a readable label instead of a row of tiny, unexplained symbols.
-    private var metadata: some View {
+    /// Compact info button revealing permissions & energy impact on demand.
+    private var metadataButton: some View {
         let explanation = (feature.permissions.map { $0.name(hub) } + [energyLabel])
             .joined(separator: "\n")
-        return Button(feature.permissions.isEmpty ? energyLabel : hub.tabPermissions) {
+        return Button {
             showingMetadata.toggle()
+        } label: {
+            Image(systemName: feature.permissions.isEmpty ? "info.circle" : "lock.shield")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary.opacity(0.75))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .font(.caption)
-        .foregroundStyle(.secondary)
         .help(explanation)
         .accessibilityLabel(explanation)
         .popover(isPresented: $showingMetadata) {
-            // Symbols differ in width, so a centered icon column keeps the texts aligned.
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
                 ForEach(feature.permissions, id: \.self) { permission in
                     GridRow {

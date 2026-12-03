@@ -922,6 +922,7 @@ enum DefaultsKey {
     // Dev-build only: force the "update available" UI for local testing.
     static let simulateUpdate = "simulateUpdate"
     static let simulateBetaUI = "simulateBetaUI"
+    static let lastLaunchedAppVersion = "lastLaunchedAppVersion"
 
     /// Features hub availability layer, one key per AppFeature raw value.
     /// Registered true: unavailable features vanish from every surface and

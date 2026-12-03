@@ -364,6 +364,13 @@ enum SettingsDirectory {
                                           + (NotchSupport.hasDisplayWithoutNotch
                                              ? [FeatureStrings.notch(language).withoutNotch,
                                                 FeatureStrings.notch(language).capsuleFit] : [])),
+                SettingsDirectoryItem(page: .lockScreen,
+                                      title: "Lock Screen & Face ID",
+                                      icon: "faceid",
+                                      keywords: ["Face ID", "Face Unlock", "Liveness", "Lock Screen", "Screen Saver",
+                                                 "Lyrics", "Padlock", "Wake", "Lid Open", "Keychain",
+                                                 FeatureStrings.notchLockScreen(language).title,
+                                                 FeatureStrings.notchLockScreen(language).sounds]),
                 SettingsDirectoryItem(page: .agents,
                                       title: FeatureStrings.notchAgents(language).title,
                                       icon: "sparkles",

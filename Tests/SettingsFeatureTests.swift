@@ -593,5 +593,52 @@ enum SettingsFeatureTests {
         suite.expect(Defaults.registeredDefaults[DefaultsKey.preciseVolumeRollerEnabled] as? Bool == false,
                "precise volume roller is opt-in")
 
+        // Cross-version backup & legacy key migration tests
+        let legacyBackup: [String: Any] = [
+            SettingsBackupSupport.formatVersionKey: 1,
+            SettingsBackupSupport.appVersionKey: "3.2.0",
+            SettingsBackupSupport.settingsKey: [
+                DefaultsKey.notchHideInCaptures: true,
+                DefaultsKey.notchMusicActivity: true,
+                DefaultsKey.notchFaceUnlockMode: "futureUnknownMode",
+                DefaultsKey.autoQuitEnabled: true,
+            ] as [String: Any],
+        ]
+        let migratedLegacy = SettingsBackupSupport.sanitizedSettings(from: legacyBackup)
+        suite.expect(migratedLegacy?[DefaultsKey.notchShowInCaptures] as? Bool == false
+                && migratedLegacy?[DefaultsKey.notchIdleContent] as? String == NotchIdleContent.music.rawValue
+                && migratedLegacy?[DefaultsKey.notchFaceUnlockMode] as? String == NotchFaceUnlockMode.fast.rawValue
+                && migratedLegacy?[DefaultsKey.autoQuitEnabled] as? Bool == true
+                && SettingsBackupSupport.backupAppVersion(from: legacyBackup) == "3.2.0",
+               "cross-version backups migrate legacy capture & idle keys and sanitize unknown enum values")
+
+        let v2Backup: [String: Any] = [
+            SettingsBackupSupport.formatVersionKey: 2,
+            SettingsBackupSupport.appVersionKey: "4.0.0",
+            SettingsBackupSupport.settingsKey: [
+                DefaultsKey.autoQuitEnabled: true,
+                "brandNewV4Key": "ignoredSafely",
+            ] as [String: Any],
+        ]
+        let restoredV2 = SettingsBackupSupport.sanitizedSettings(from: v2Backup)
+        suite.expect(restoredV2?[DefaultsKey.autoQuitEnabled] as? Bool == true
+                && restoredV2?["brandNewV4Key"] == nil,
+               "forward-compatible v2 backup restores known keys and drops unknown newer keys safely")
+
+        let rawPlist: [String: Any] = [
+            DefaultsKey.autoQuitEnabled: true,
+            DefaultsKey.smoothScrollStep: 70,
+            DefaultsKey.notchShowInCaptures: false,
+            DefaultsKey.lastLaunchedAppVersion: "3.4.1",
+            "NSWindow Frame Settings": "0 0 800 600",
+        ]
+        let restoredRaw = SettingsBackupSupport.sanitizedRawDefaults(rawPlist)
+        suite.expect(restoredRaw?[DefaultsKey.autoQuitEnabled] as? Bool == true
+                && restoredRaw?[DefaultsKey.smoothScrollStep] as? Int == 70
+                && restoredRaw?[DefaultsKey.lastLaunchedAppVersion] == nil
+                && restoredRaw?["NSWindow Frame Settings"] == nil,
+               "raw macOS defaults plist imports portable Vorssaint keys while stripping machine state")
+        suite.expect(SettingsBackupSupport.sanitizedRawDefaults(["unrelatedKey": 1]) == nil,
+               "unrelated raw plists are rejected")
     }
 }

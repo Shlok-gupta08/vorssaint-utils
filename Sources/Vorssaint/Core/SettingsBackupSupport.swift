@@ -148,6 +148,7 @@ enum SettingsBackupSupport {
         // A local watermark file is authority on this Mac, not portable data.
         DefaultsKey.mediaImageWatermarkLogoPath,
         DefaultsKey.simulateUpdate,
+        DefaultsKey.lastLaunchedAppVersion,
         DefaultsKey.updateShowcaseIntroVersion,
         DefaultsKey.updateShowcaseMediaOverride,
         DefaultsKey.unifiedScreenCaptureShortcutMigrated,
@@ -203,16 +204,61 @@ enum SettingsBackupSupport {
         ]
     }
 
-    /// Validates an incoming file and returns only the keys this build knows
-    /// and exports — unknown, renamed or never-exported keys are dropped, so
-    /// a tampered or future file can never write outside the allowed set.
+    /// Highest envelope schema version this build understands cleanly.
+    static let maxSupportedFormatVersion = 2
+
+    /// Validates an incoming backup file across Vorssaint versions and returns
+    /// every known portable key after migrating legacy renamed keys. Unknown,
+    /// tampered, or unrecognized far-future envelope schemas are dropped safely.
     static func sanitizedSettings(from payload: [String: Any]) -> [String: Any]? {
         guard let version = formatVersion(from: payload),
-              version >= 1, version <= formatVersion,
+              version >= 1,
+              version <= maxSupportedFormatVersion,
               let settings = payload[settingsKey] as? [String: Any]
         else { return nil }
+        return sanitizeAndMigrate(settings)
+    }
+
+    /// Imports portable settings directly from a raw macOS `UserDefaults` plist
+    /// (e.g. `com.vorssaint.utils.plist` or a pre-install snapshot) when it
+    /// clearly belongs to Vorssaint (at least 3 known portable keys).
+    static func sanitizedRawDefaults(_ raw: [String: Any]) -> [String: Any]? {
         let allowed = exportKeys()
-        let filtered = settings.filter { allowed.contains($0.key) && valueLooksRight($0.key, $0.value) }
+        let knownCount = raw.keys.reduce(0) { $0 + (allowed.contains($1) ? 1 : 0) }
+        guard knownCount >= 3 else { return nil }
+        return sanitizeAndMigrate(raw)
+    }
+
+    static func backupAppVersion(from payload: [String: Any]) -> String? {
+        guard let ver = payload[appVersionKey] as? String, !ver.isEmpty else { return nil }
+        return ver
+    }
+
+    private static func sanitizeAndMigrate(_ raw: [String: Any]) -> [String: Any] {
+        var migrated = raw
+        // Cross-version legacy key migrations:
+        // 1. Legacy inverse capture visibility (`notchHideInCaptures` -> `notchShowInCaptures`).
+        if migrated[DefaultsKey.notchShowInCaptures] == nil,
+           let legacyHide = migrated[DefaultsKey.notchHideInCaptures] as? Bool {
+            migrated[DefaultsKey.notchShowInCaptures] = !legacyHide
+        }
+        // 2. Legacy `notchMusicActivity` -> `notchIdleContent`.
+        if migrated[DefaultsKey.notchIdleContent] == nil,
+           let legacyMusic = migrated[DefaultsKey.notchMusicActivity] as? Bool {
+            migrated[DefaultsKey.notchIdleContent] = legacyMusic ? NotchIdleContent.music.rawValue : NotchIdleContent.none.rawValue
+        }
+        // 3. Sanitize newer enum keys so older/future values never produce broken pickers.
+        if let faceMode = migrated[DefaultsKey.notchFaceUnlockMode] as? String,
+           NotchFaceUnlockMode(rawValue: faceMode) == nil {
+            migrated[DefaultsKey.notchFaceUnlockMode] = NotchFaceUnlockMode.fast.rawValue
+        }
+        if let agySource = migrated[DefaultsKey.notchAgentsAntigravityQuotaSource] as? String,
+           AgentAntigravityQuotaSource(rawValue: agySource) == nil {
+            migrated[DefaultsKey.notchAgentsAntigravityQuotaSource] = AgentAntigravityQuotaSource.officialCLI.rawValue
+        }
+
+        let allowed = exportKeys()
+        let filtered = migrated.filter { allowed.contains($0.key) && valueLooksRight($0.key, $0.value) }
         return portableNotchDisplay(portableWindowLayoutIgnoredApps(
             portableMouseExceptions(portableMediaSettings(filtered))))
     }

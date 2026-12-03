@@ -55,6 +55,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
     case features
 
     case dynamicIsland
+    case lockScreen
     case aiVoice
     case sound
     case displayEnergy
@@ -74,7 +75,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
         switch self {
         case .home, .features:
             return .overview
-        case .dynamicIsland, .aiVoice, .sound, .displayEnergy:
+        case .dynamicIsland, .lockScreen, .aiVoice, .sound, .displayEnergy:
             return .experience
         case .captureTools, .windowsDock, .inputShortcuts, .filesClipboard:
             return .productivity
@@ -88,6 +89,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
         case .home: return "house.fill"
         case .features: return "square.grid.2x2.fill"
         case .dynamicIsland: return "macbook"
+        case .lockScreen: return "faceid"
         case .aiVoice: return "sparkles"
         case .sound: return "speaker.wave.2.fill"
         case .displayEnergy: return "bolt.fill"
@@ -106,6 +108,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
         case .home: return Color(red: 0.34, green: 0.45, blue: 0.98)
         case .features: return Color(red: 0.62, green: 0.38, blue: 0.96)
         case .dynamicIsland: return Color(red: 0.24, green: 0.56, blue: 0.98)
+        case .lockScreen: return Color(red: 0.16, green: 0.78, blue: 0.48)
         case .aiVoice: return Color(red: 0.58, green: 0.36, blue: 0.96)
         case .sound: return Color(red: 0.95, green: 0.30, blue: 0.52)
         case .displayEnergy: return Color(red: 0.98, green: 0.60, blue: 0.14)
@@ -124,6 +127,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
         case .home: return "Home"
         case .features: return FeatureStrings.hub(language).pageTitle
         case .dynamicIsland: return FeatureStrings.notch(language).title
+        case .lockScreen: return "Lock Screen & Face ID"
         case .aiVoice: return "AI & Voice"
         case .sound: return "Sound & Media"
         case .displayEnergy: return "Display & Energy"
@@ -144,7 +148,9 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
         case .features:
             return "Turn individual features on or off and review system permissions."
         case .dynamicIsland:
-            return "Appearance, live activities, Lock Screen widgets, and Face ID unlock."
+            return "Appearance, live activities, HUD alerts, pages, and notch controls."
+        case .lockScreen:
+            return "Convenience Face ID unlock, Lock Screen music & lyrics, and screen saver."
         case .aiVoice:
             return "AI agent usage & quotas, local speech dictation, and notch teleprompter."
         case .sound:
@@ -174,7 +180,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
               isAvailable: (AppFeature) -> Bool) -> [SettingsWorkspaceTab] {
         let hub = FeatureStrings.hub(language)
         switch self {
-        case .home, .features, .dynamicIsland:
+        case .home, .features, .dynamicIsland, .lockScreen:
             return []
 
         case .aiVoice:
@@ -386,7 +392,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
     func isVisible(strings s: Strings, language: AppLanguage,
                    isAvailable: (AppFeature) -> Bool) -> Bool {
         switch self {
-        case .home, .features, .general, .about:
+        case .home, .features, .lockScreen, .general, .about:
             return true
         case .dynamicIsland:
             return FeatureVisibilitySupport.isPageVisible(.notch, isAvailable: isAvailable)
@@ -401,6 +407,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
         case .home: return .init(.home)
         case .features: return .init(.features)
         case .dynamicIsland: return .init(.notch)
+        case .lockScreen: return .init(.lockScreen)
         default:
             return tabs(strings: s, language: language, isAvailable: isAvailable).first?.destination
                 ?? .init(.home)
@@ -417,6 +424,8 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
             return .features
         case .notch:
             return .dynamicIsland
+        case .lockScreen:
+            return .lockScreen
         case .agents, .dictation, .teleprompter:
             return .aiVoice
         case .general:

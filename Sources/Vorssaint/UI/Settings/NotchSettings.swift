@@ -96,6 +96,9 @@ struct NotchSettings: View {
     @AppStorage(DefaultsKey.notchQuickAccessLayout) private var accessData = Data()
     @State private var connectedScreens = NSScreen.screens
     @State private var tab = NotchSettingsTab.overview
+    @State private var islandSection: IslandSection = .basics
+    @State private var showButtonsEditor = false
+    @State private var showAdvancedIsland = false
     @State private var settingsQuery = ""
     @State private var controlQuery = ""
     @State private var pageQuery = ""
@@ -107,9 +110,40 @@ struct NotchSettings: View {
     private var text: NotchStrings { FeatureStrings.notch(l10n.language) }
     private var editor: NotchEditorStrings { FeatureStrings.notchEditor(l10n.language) }
 
+    private enum IslandSection: String, CaseIterable, Identifiable {
+        case basics, activities, pages
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .basics: return "Basics & Look"
+            case .activities: return "Activities & Alerts"
+            case .pages: return "Pages & Buttons"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .basics: return "paintbrush.fill"
+            case .activities: return "livephoto"
+            case .pages: return "rectangle.stack.fill"
+            }
+        }
+    }
+
     init(section: NotchSettingsTab = .overview, query: String = "") {
         _tab = State(initialValue: section)
         _settingsQuery = State(initialValue: query)
+        switch section {
+        case .activity, .notifications:
+            _islandSection = State(initialValue: .activities)
+        case .content:
+            _islandSection = State(initialValue: .pages)
+            _showButtonsEditor = State(initialValue: false)
+        case .shortcuts:
+            _islandSection = State(initialValue: .pages)
+            _showButtonsEditor = State(initialValue: true)
+        default:
+            _islandSection = State(initialValue: .basics)
+        }
     }
 
     private var configuration: [String] {
@@ -129,20 +163,75 @@ struct NotchSettings: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(text.title).font(.title2.bold())
-                    if tab == .overview {
-                        Text(text.description).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+        VStack(alignment: .leading, spacing: 0) {
+            // Unified workspace header + flat 3-pill tab bar (replaces old 6x2 nested menus)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    SettingsSidebarIconTile(
+                        symbol: SettingsWorkspace.dynamicIsland.icon,
+                        tint: SettingsWorkspace.dynamicIsland.tint,
+                        size: 34,
+                        symbolSize: 16,
+                        selected: true
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(text.title)
+                            .font(.title3.weight(.semibold))
+                        Text("Appearance, displays, live activities, HUD alerts, and notch pages.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
+                    Spacer(minLength: 10)
+                    Button { NotchService.shared.open() } label: {
+                        Label("Preview", systemImage: "arrow.up.forward.app")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!enabled)
+                    .help(text.open)
+                    Toggle(text.enable, isOn: $enabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(!AppFeature.notch.isAvailable)
+                        .accessibilityLabel(text.enable)
                 }
-                Spacer(minLength: 12)
-                Button { NotchService.shared.open() } label: { Image(systemName: "arrow.up.forward.app") }
-                    .buttonStyle(.bordered).disabled(!enabled).help(text.open).accessibilityLabel(text.open)
-                Toggle(text.enable, isOn: $enabled).labelsHidden().toggleStyle(.switch)
-                    .disabled(!AppFeature.notch.isAvailable).accessibilityLabel(text.enable)
+
+                HStack(spacing: 6) {
+                    ForEach(IslandSection.allCases) { section in
+                        let selected = islandSection == section
+                        Button {
+                            withAnimation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion)) {
+                                islandSection = section
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: section.symbol)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(section.title)
+                                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                            }
+                            .foregroundStyle(selected ? .white : .primary.opacity(0.84))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background {
+                                Capsule(style: .continuous)
+                                    .fill(selected ? SettingsWorkspace.dynamicIsland.tint : Color.secondary.opacity(0.14))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                    Spacer()
+                }
             }
+            .padding(.horizontal, 22)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+            .background(.bar.opacity(0.55))
+
+            Divider()
+
             if enabled, AppFeature.notch.isAvailable, !(hover && hideUntilHover), !autoHideWithoutNotch,
                !notch.geometry.isNotched, !permissions.accessibility {
                 VStack(alignment: .leading, spacing: 8) {
@@ -151,47 +240,154 @@ struct NotchSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                     PermissionRow(kind: .accessibility)
                 }
-            }
-            TextField("\(l10n.s.settingsSearchPlaceholder) · \(text.title)", text: $settingsQuery)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("notch.settings.search")
-            workspaceNavigation
-            if NotchSettingsWorkspace.containing(tab).sections.count > 1 && settingsQuery.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(NotchSettingsWorkspace.containing(tab).sections) { section in
-                        Button { tab = section } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label(section.title(l10n.language), systemImage: section.symbol).font(.headline)
-                                Text(section.detail(l10n.language)).font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).padding(12)
-                            .background(tab == section ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
-                            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(tab == section ? Color.accentColor.opacity(0.5) : .clear) }
-                        }.buttonStyle(NotchSettingsButtonStyle()).accessibilityAddTraits(tab == section ? .isSelected : [])
-                    }
-                }
-            }
-            GeometryReader { proxy in
-                if !settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    settingsSearchResults
-                } else {
-                    settingsDetail
-                }
+                .padding(.horizontal, 22)
+                .padding(.top, 14)
             }
 
+            GeometryReader { proxy in
+                switch islandSection {
+                case .basics:
+                    basicsScrollPage
+                case .activities:
+                    activitiesScrollPage
+                case .pages:
+                    pagesEditorSection(in: proxy.size)
+                }
+            }
         }
         .disclosureGroupStyle(NotchSettingsDisclosureStyle())
-        .padding(.horizontal, 22).padding(.top, 22)
         .onChange(of: configuration) { _, _ in sync() }
         .onChange(of: accessData) { _, _ in NotchService.shared.syncWithPreferences() }
-        .onChange(of: tab) { _, _ in draggingModule = nil; draggingControl = nil }
+        .onChange(of: islandSection) { _, _ in draggingModule = nil; draggingControl = nil }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             connectedScreens = NSScreen.screens
         }
         .onAppear(perform: consumeModuleHint)
         .onChange(of: router.notchModule) { _, _ in consumeModuleHint() }
         .onChange(of: router.notchTabHint) { _, _ in consumeModuleHint() }
+    }
+
+    private var basicsScrollPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // Everyday quick toggles up front
+                SettingsCard(title: "Everyday Behavior") {
+                    switchRow("cursorarrow", editor.hoverExpand,
+                              caption: "Expand automatically when hovering the notch, or turn off to open only on click.",
+                              isOn: Binding(
+                                get: { hover && hoverExpand },
+                                set: { hover = $0; hoverExpand = $0; hideUntilHover = false }
+                              ))
+                    if hover && hoverExpand {
+                        hoverDelayControl
+                    }
+                    Divider()
+                    switchRow("waveform.path", text.hapticFeedback, isOn: $hapticFeedback)
+                    switchRow("arrow.up.left.and.arrow.down.right", text.hideInFullscreen, isOn: $hideInFullscreen)
+                    switchRow("camera.viewfinder", text.showInCaptures, isOn: $showInCaptures)
+                    Divider()
+                    Button {
+                        router.request(.init(.lockScreen))
+                    } label: {
+                        HStack(spacing: 10) {
+                            SettingsSidebarIconTile(
+                                symbol: "faceid",
+                                tint: SettingsWorkspace.lockScreen.tint,
+                                size: 24,
+                                symbolSize: 12,
+                                selected: true
+                            )
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Lock Screen & Face ID")
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text("Configure Lock Screen music, lyrics, and Face ID unlock in its own workspace.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                layoutPage
+                displaysPage
+
+                // Power-user behavior & routing tucked cleanly away from everyday clutter
+                SettingsCard {
+                    DisclosureGroup(isExpanded: $showAdvancedIsland) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            behaviorPage
+                            routingPage
+                        }
+                        .padding(.top, 10)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "slider.horizontal.3")
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Advanced Behavior & Routing")
+                                    .font(.headline)
+                                Text("Gestures, reopening rules, window destinations, and menu bar icon hiding.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity)
+            .padding(22)
+        }
+    }
+
+    private var activitiesScrollPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                activityPage
+                notificationsPage
+            }
+            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity)
+            .padding(22)
+        }
+    }
+
+    private func pagesEditorSection(in size: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Picker("", selection: $showButtonsEditor) {
+                    Text("Pages & Controls").tag(false)
+                    Text("Side & Bottom Buttons").tag(true)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 320)
+                Spacer()
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 14)
+
+            if showButtonsEditor {
+                ScrollView {
+                    extensionsPage
+                        .frame(maxWidth: 820)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 22)
+                }
+            } else {
+                contentEditor(in: CGSize(width: max(300, size.width - 44), height: max(200, size.height - 56)))
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 12)
+            }
+        }
     }
 
     @ViewBuilder private var settingsDetail: some View {
@@ -315,7 +511,9 @@ struct NotchSettings: View {
 
     private var extensionsPage: some View {
         NotchLayoutEditor(configuration: access, size: $size, width: $customWidth, height: $customHeight) {
-            selectedModule = .controls; tab = .content
+            selectedModule = .controls
+            islandSection = .pages
+            showButtonsEditor = false
         }
     }
 
@@ -324,13 +522,17 @@ struct NotchSettings: View {
         if let tabHint = router.notchTabHint {
             router.notchTabHint = nil
             settingsQuery = ""
-            if tabHint == "privacy" { tab = .privacy }
+            if tabHint == "privacy" {
+                router.request(.init(.lockScreen), replacingVisit: true)
+                return
+            }
         }
         guard let module = router.notchModule else { return }
         router.notchModule = nil
         selectedModule = module
         settingsQuery = ""
-        tab = .content
+        islandSection = .pages
+        showButtonsEditor = false
     }
 
     private func sync() {
@@ -1095,7 +1297,8 @@ struct NotchSettings: View {
     private func showModule(_ module: NotchModule) {
         selectedModule = module
         settingsQuery = ""
-        tab = .content
+        islandSection = .pages
+        showButtonsEditor = false
     }
 
     /// A control that opens a page is off while that page is hidden, or while

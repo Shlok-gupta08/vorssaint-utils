@@ -8,6 +8,7 @@ import Foundation
 /// below and the unit tests can reason about pages without pulling UI in.
 enum SettingsPage: Hashable {
     case home
+    case lockScreen
     case dictation
     case general, features, energy, monitor
     case mouse, switcher, dock, keyDebounce, superKey, cutPaste, autoQuit, quitProtection, cleaner, uninstaller, urlCleaner, homebrew, appUpdates, media, clipboard, windowLayout, shelf, quickTools, textSnippets, screenshot, radialMenu, commandBar, killProcess, portManager, notch, agents, teleprompter
@@ -409,7 +410,7 @@ enum FeatureVisibilitySupport {
         case .teleprompter: return [.teleprompter]
         case .radialMenu: return [.radialMenu]
         case .commandBar: return [.commandBar]
-        case .home, .general, .features, .shortcuts, .advanced, .about, .releaseNotes, .support:
+        case .home, .lockScreen, .general, .features, .shortcuts, .advanced, .about, .releaseNotes, .support:
             return []
         }
     }
