@@ -59,6 +59,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // Automatically back up prior version settings on upgrade, or seamlessly
         // restore portable settings on a clean reinstall / cross-build migration.
         SettingsBackup.performLaunchMigrationAndAutoBackup()
+        // If Convenience Face Unlock is already enabled after a fresh install or
+        // update, authorize Keychain access proactively on the unlocked desktop
+        // so a hidden "Always Allow" modal can never appear on the lock screen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            Task { @MainActor in
+                NotchFaceUnlockService.shared.ensureKeychainAuthorizedOnLaunchIfNeeded()
+            }
+        }
         // Before any window exists, so nothing is ever built with the wrong
         // appearance and then repainted.
         AppAppearanceController.shared.apply()

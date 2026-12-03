@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Vorssaint
 
 import CoreGraphics
+import Darwin
 import Foundation
+import LocalAuthentication
 import Security
 
 /// Recognition speed vs anti-spoofing trade-off for convenience Face Unlock.
@@ -343,7 +345,36 @@ struct NotchFaceUnlockProfile: Codable, Equatable {
 
 /// Local-only macOS Keychain storage for the login password used by convenience
 /// Face Unlock. Never synced to iCloud Keychain (`ThisDeviceOnly`).
+///
+/// Safety invariant: lock-screen reads ALWAYS disable legacy macOS Keychain UI
+/// (`SecKeychainSetUserInteractionAllowed(false)`) AND `LAContext.interactionNotAllowed`
+/// so a hidden "Always Allow" modal can NEVER appear behind `loginwindow` and hang the Mac.
 enum NotchFaceUnlockKeychain {
+    enum ReadResult: Equatable {
+        case value(String)
+        case interactionRequired
+        case notFound
+        case failed(OSStatus)
+    }
+
+    private static let keychainLock = NSLock()
+
+    private typealias SetUserInteractionAllowedFn = @convention(c) (DarwinBoolean) -> OSStatus
+
+    /// Cached handle to `SecKeychainSetUserInteractionAllowed` in `Security.framework`
+    /// so silent reads suppress legacy `login.keychain-db` ACL dialogs with zero
+    /// deprecation noise and zero repeated symbol lookups.
+    private static let setUserInteractionAllowedFn: SetUserInteractionAllowedFn? = {
+        let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY | RTLD_NOLOAD)
+            ?? UnsafeMutableRawPointer(bitPattern: -2)
+        guard let sym = dlsym(handle, "SecKeychainSetUserInteractionAllowed") else { return nil }
+        return unsafeBitCast(sym, to: SetUserInteractionAllowedFn.self)
+    }()
+
+    private static func setLegacyKeychainUserInteractionAllowed(_ allowed: Bool) {
+        _ = setUserInteractionAllowedFn?(DarwinBoolean(allowed))
+    }
+
     static var service: String {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.vorssaint.utils"
         return "\(bundleID).face-unlock"
@@ -351,10 +382,23 @@ enum NotchFaceUnlockKeychain {
 
     static var account: String { NSUserName() }
 
+    static func classifyReadStatus(_ status: OSStatus) -> ReadResult {
+        switch status {
+        case errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled:
+            return .interactionRequired
+        case errSecItemNotFound:
+            return .notFound
+        default:
+            return .failed(status)
+        }
+    }
+
     @discardableResult
     static func savePassword(_ password: String) -> Bool {
         guard let data = password.data(using: .utf8), !data.isEmpty else { return false }
-        deletePassword()
+        keychainLock.lock()
+        defer { keychainLock.unlock() }
+        deletePasswordLocked()
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -365,21 +409,86 @@ enum NotchFaceUnlockKeychain {
         return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 
-    static func readPassword() -> String? {
-        let query: [String: Any] = [
+    /// Reads the stored login password. Pass `allowUI: false` (default) everywhere
+    /// except explicit unlocked-desktop authorization flows so no Keychain modal
+    /// can ever block the lock screen.
+    static func readPasswordResult(allowUI: Bool = false) -> ReadResult {
+        keychainLock.lock()
+        defer { keychainLock.unlock() }
+
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+
+        if allowUI {
+            setLegacyKeychainUserInteractionAllowed(true)
+        } else {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = context
+            setLegacyKeychainUserInteractionAllowed(false)
+        }
+        defer {
+            if !allowUI {
+                setLegacyKeychainUserInteractionAllowed(true)
+            }
+        }
+
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        if status == errSecSuccess, let data = result as? Data,
+           let password = String(data: data, encoding: .utf8), !password.isEmpty {
+            return .value(password)
+        }
+        if status == errSecSuccess {
+            return .notFound
+        }
+        return classifyReadStatus(status)
+    }
+
+    /// Silent non-interactive read only — safe to call during lock-screen unlock.
+    static func readPassword() -> String? {
+        if case .value(let password) = readPasswordResult(allowUI: false) {
+            return password
+        }
+        return nil
+    }
+
+    /// Fast, strictly non-interactive probe confirming this exact signed binary
+    /// can read the stored password without macOS popping up an ACL prompt.
+    static func canReadPasswordSilently() -> Bool {
+        if case .value(let password) = readPasswordResult(allowUI: false) {
+            return !password.isEmpty
+        }
+        return false
+    }
+
+    /// Runs on the unlocked desktop to obtain Keychain ACL authorization up front.
+    /// If the user clicks "Allow" (one-time) instead of "Always Allow", immediately
+    /// re-saves the item under the newly installed binary's signature so subsequent
+    /// lock-screen reads stay silent and never hang.
+    @discardableResult
+    static func authorizeOnDesktop() -> Bool {
+        if canReadPasswordSilently() { return true }
+        guard case .value(let password) = readPasswordResult(allowUI: true) else {
+            return false
+        }
+        if canReadPasswordSilently() {
+            return true
+        }
+        _ = savePassword(password)
+        return canReadPasswordSilently()
     }
 
     static func hasPassword() -> Bool {
+        keychainLock.lock()
+        defer { keychainLock.unlock() }
+        setLegacyKeychainUserInteractionAllowed(false)
+        defer { setLegacyKeychainUserInteractionAllowed(true) }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -391,6 +500,12 @@ enum NotchFaceUnlockKeychain {
     }
 
     static func deletePassword() {
+        keychainLock.lock()
+        defer { keychainLock.unlock() }
+        deletePasswordLocked()
+    }
+
+    private static func deletePasswordLocked() {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

@@ -50,6 +50,9 @@ struct NotchFaceUnlockSettingsCard: View {
                                 service.stopAll()
                             } else {
                                 service.reloadStatus()
+                                if service.keychainNeedsAuthorization {
+                                    service.authorizeKeychainAccessOnDesktop()
+                                }
                             }
                         }
                     ))
@@ -150,10 +153,40 @@ struct NotchFaceUnlockSettingsCard: View {
                         )
                         statusRow(
                             title: "Keychain Login Password",
-                            ok: service.hasStoredPassword,
-                            okText: "Stored Locally",
-                            missingText: "Not set"
-                        )
+                            ok: service.hasStoredPassword && service.keychainAuthorized,
+                            okText: "Ready (Always Allowed)",
+                            missingText: service.hasStoredPassword ? "Needs 'Always Allow'" : "Not set",
+                            actionTitle: service.keychainNeedsAuthorization
+                                ? (service.isAuthorizingKeychain ? "Authorizing…" : "Authorize")
+                                : nil
+                        ) {
+                            service.authorizeKeychainAccessOnDesktop()
+                        }
+                    }
+
+                    if service.keychainNeedsAuthorization {
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Text("Click Authorize and choose \"Always Allow\" while unlocked so macOS never blocks Face ID on the lock screen.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button(service.isAuthorizingKeychain ? "Authorizing…" : "Authorize Now") {
+                                service.authorizeKeychainAccessOnDesktop()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(service.isAuthorizingKeychain)
+                        }
+                        .padding(10)
+                        .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(.orange.opacity(0.26), lineWidth: 0.75)
+                        }
                     }
 
                     // Action bar
@@ -353,9 +386,18 @@ private struct NotchFaceUnlockEnrollmentSheet: View {
                         .font(.subheadline.weight(.medium))
                     Spacer()
                     if service.hasStoredPassword {
-                        Label("Saved in Keychain", systemImage: "lock.shield.fill")
-                            .font(.caption)
-                            .foregroundStyle(.green)
+                        if service.keychainAuthorized {
+                            Label("Saved & Always Allowed", systemImage: "lock.shield.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        } else {
+                            Button(service.isAuthorizingKeychain ? "Authorizing…" : "Click to Always Allow") {
+                                service.authorizeKeychainAccessOnDesktop()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(service.isAuthorizingKeychain)
+                        }
                     }
                 }
                 HStack(spacing: 8) {

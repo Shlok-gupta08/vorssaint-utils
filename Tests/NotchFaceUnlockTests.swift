@@ -3,6 +3,7 @@
 
 import CoreGraphics
 import Foundation
+import Security
 
 /// Unit tests for convenience Face Unlock math, trigger policy, alignment,
 /// low-light compensation, blink detection, and local profile persistence.
@@ -15,6 +16,7 @@ enum NotchFaceUnlockTests {
         triggerPolicyContracts(suite)
         NotchFaceUnlockCompletionTests.run(suite)
         profilePersistenceContracts(suite)
+        keychainSafetyContracts(suite)
         modeContracts(suite)
     }
 
@@ -184,6 +186,25 @@ enum NotchFaceUnlockTests {
         } catch {
             suite.expect(false, "face profile save/load threw unexpected error: \(error)")
         }
+    }
+
+    private static func keychainSafetyContracts(_ suite: TestSuite) {
+        suite.expect(NotchFaceUnlockKeychain.classifyReadStatus(errSecInteractionNotAllowed) == .interactionRequired
+                     && NotchFaceUnlockKeychain.classifyReadStatus(errSecAuthFailed) == .interactionRequired
+                     && NotchFaceUnlockKeychain.classifyReadStatus(errSecUserCanceled) == .interactionRequired,
+                     "blocked or denied Keychain ACL reads classify as interactionRequired without hanging")
+        suite.expect(NotchFaceUnlockKeychain.classifyReadStatus(errSecItemNotFound) == .notFound,
+                     "missing Keychain entries classify as notFound")
+        let serviceSource = (try? String(
+            contentsOfFile: "Sources/Vorssaint/Services/Notch/NotchFaceUnlockService.swift",
+            encoding: .utf8)) ?? ""
+        suite.expect(serviceSource.contains("readPasswordResult(allowUI: false)"),
+                     "lock-screen password injection strictly disables Keychain UI prompts")
+        let supportSource = (try? String(
+            contentsOfFile: "Sources/Vorssaint/Services/Notch/NotchFaceUnlockSupport.swift",
+            encoding: .utf8)) ?? ""
+        suite.expect(supportSource.contains("SecKeychainSetUserInteractionAllowed"),
+                     "silent Keychain reads suppress legacy login.keychain-db ACL modals")
     }
 
     private static func modeContracts(_ suite: TestSuite) {

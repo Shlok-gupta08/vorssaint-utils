@@ -28,6 +28,8 @@ final class NotchFaceUnlockService: ObservableObject {
     @Published private(set) var stage: NotchFaceUnlockStage = .idle
     @Published private(set) var isEnrolled = false
     @Published private(set) var hasStoredPassword = false
+    @Published private(set) var keychainAuthorized = false
+    @Published private(set) var isAuthorizingKeychain = false
     @Published private(set) var modelAvailable = false
     @Published private(set) var lastMatchScore: Float = 0
     @Published private(set) var lastMatchLatencyMs: Int = 0
@@ -50,6 +52,7 @@ final class NotchFaceUnlockService: ObservableObject {
     private var resetStageWork: DispatchWorkItem?
     private var scanGeneration = 0
     private var scanStartedOnScreenSaver = false
+    private var promptedLaunchAuthorization = false
 
     private init() {
         pipeline.onUnlockMatched = { [weak self] score, latencyMs in
@@ -85,11 +88,16 @@ final class NotchFaceUnlockService: ObservableObject {
         reloadStatus()
     }
 
+    var keychainNeedsAuthorization: Bool {
+        hasStoredPassword && !keychainAuthorized
+    }
+
     var isReadyToUnlock: Bool {
         NotchFaceUnlockSupport.isEnabled()
             && modelAvailable
             && isEnrolled
             && hasStoredPassword
+            && keychainAuthorized
             && cameraPermission == .authorized
             && accessibilityGranted
     }
@@ -99,6 +107,7 @@ final class NotchFaceUnlockService: ObservableObject {
         accessibilityGranted = AXIsProcessTrusted()
         modelAvailable = FaceUnlockVisionPipeline.bundledModelURL() != nil
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
+        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.canReadPasswordSilently()
         if let profile = NotchFaceUnlockProfile.load() {
             isEnrolled = !profile.embeddings.isEmpty
             pipeline.setEnrolledBank(profile.embeddings)
@@ -132,7 +141,63 @@ final class NotchFaceUnlockService: ObservableObject {
     func saveLoginPassword(_ password: String) -> Bool {
         let ok = NotchFaceUnlockKeychain.savePassword(password)
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
+        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.canReadPasswordSilently()
+        // If macOS still requires "Always Allow" for this build, trigger the
+        // prompt right now on the unlocked desktop so it never stalls the lock screen.
+        if ok, hasStoredPassword, !keychainAuthorized, !Self.isScreenLocked() {
+            authorizeKeychainAccessOnDesktop()
+        }
         return ok
+    }
+
+    /// Requests macOS Keychain "Always Allow" approval ONLY while the desktop is
+    /// unlocked (never on the lock screen) so lock-screen unlocks are guaranteed
+    /// non-blocking.
+    func authorizeKeychainAccessOnDesktop(completion: ((Bool) -> Void)? = nil) {
+        guard !Self.isScreenLocked() else {
+            completion?(false)
+            return
+        }
+        hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
+        guard hasStoredPassword else {
+            keychainAuthorized = false
+            completion?(false)
+            return
+        }
+        if NotchFaceUnlockKeychain.canReadPasswordSilently() {
+            keychainAuthorized = true
+            completion?(true)
+            return
+        }
+        guard !isAuthorizingKeychain else { return }
+        isAuthorizingKeychain = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let authorized = NotchFaceUnlockKeychain.authorizeOnDesktop()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isAuthorizingKeychain = false
+                self.hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
+                self.keychainAuthorized = authorized
+                completion?(authorized)
+            }
+        }
+    }
+
+    /// Called once after app launch on an unlocked desktop so reinstalling or
+    /// updating Vorssaint proactively obtains Keychain access before the user
+    /// ever locks their Mac.
+    func ensureKeychainAuthorizedOnLaunchIfNeeded() {
+        guard !promptedLaunchAuthorization else { return }
+        reloadStatus()
+        guard NotchFaceUnlockSupport.isEnabled(),
+              isEnrolled,
+              hasStoredPassword,
+              !keychainAuthorized,
+              !Self.isScreenLocked() else {
+            return
+        }
+        promptedLaunchAuthorization = true
+        authorizeKeychainAccessOnDesktop()
     }
 
     func resetFaceData() {
@@ -364,12 +429,32 @@ final class NotchFaceUnlockService: ObservableObject {
     }
 
     private func injectStoredPasswordIfLocked() {
-        guard Self.isScreenLocked(), AXIsProcessTrusted(),
-              let password = NotchFaceUnlockKeychain.readPassword(), !password.isEmpty else {
-            return
-        }
-        let utf16 = Array(password.utf16)
+        guard Self.isScreenLocked(), AXIsProcessTrusted() else { return }
+        let generation = scanGeneration
         DispatchQueue.global(qos: .userInteractive).async {
+            guard Self.isScreenLocked() else { return }
+            // Strictly non-interactive read (`allowUI: false`) off the main thread:
+            // a macOS Keychain ACL modal can NEVER block or hang the lock screen.
+            let password: String
+            switch NotchFaceUnlockKeychain.readPasswordResult(allowUI: false) {
+            case .value(let value):
+                password = value
+            case .interactionRequired:
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.scanGeneration == generation else { return }
+                    self.keychainAuthorized = false
+                    self.finishUnlockFailure(reason: "Authorize Keychain in Settings")
+                }
+                return
+            case .notFound, .failed:
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.scanGeneration == generation else { return }
+                    self.finishUnlockFailure(reason: "Check password in Settings")
+                }
+                return
+            }
+
+            let utf16 = Array(password.utf16)
             guard Self.isScreenLocked(), let source = CGEventSource(stateID: .hidSystemState) else { return }
             var mutableUnits = utf16
             defer {
