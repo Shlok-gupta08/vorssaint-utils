@@ -23,3 +23,6 @@ AGENTS.md
 *.xcodeproj
 xcuserdata/
 .swiftpm/
+
+# Keep bundled CoreML weights tracked even when a global ignore skips *.bin
+!Resources/FaceUnlock/**/*.bin
