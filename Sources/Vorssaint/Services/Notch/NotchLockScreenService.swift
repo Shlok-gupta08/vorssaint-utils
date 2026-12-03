@@ -36,11 +36,13 @@ final class NotchLockScreenService {
     private var levelPanel: NotchLockScreenPanel?
     private var levelDismissWork: DispatchWorkItem?
     private var levelPanelHideWork: DispatchWorkItem?
+    private var musicPersistenceWork: DispatchWorkItem?
     private var displayWakeAssertion: IOPMAssertionID = 0
     private var displayWakeTimer: Timer?
     private var unlockWatchTimer: Timer?
     private var unlockAppObserver: NSObjectProtocol?
     private var unlockSpaceObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
     private var sawLoginWindowOnScreen = false
     private var lastObservedPlaying = false
     private var lastObservedTrackID: NotchMusicIdentity?
@@ -96,24 +98,23 @@ final class NotchLockScreenService {
         let showLockScreen = session.showsLockScreen && NotchLockScreenSupport.isEnabled()
         let showScreenSaver = session.showsScreenSaver && NotchLockScreenSupport.isEnabled()
 
-        if showScreenSaver {
-            if space != nil {
-                if !isScreenSaver {
-                    transitionToScreenSaver()
-                }
+        if showScreenSaver || showLockScreen {
+            let enteringScreenSaver = showScreenSaver && !showLockScreen
+            isScreenSaver = enteringScreenSaver
+            if space == nil {
+                show(closingPadlock: locking && !enteringScreenSaver, screenSaver: enteringScreenSaver)
             } else {
-                show(closingPadlock: false, screenSaver: true)
-            }
-            isScreenSaver = true
-        } else if showLockScreen {
-            if space != nil {
-                if isScreenSaver {
-                    transitionToLockScreen()
+                // Mirror lock screen and screen saver seamlessly without tearing
+                // down the player widget, expanded artwork, activities, or HUD.
+                if scene.isEmpty, sceneWork == nil {
+                    let frames = Self.frames()
+                    let gates = currentGates()
+                    if model.gates != gates { model.gates = gates }
+                    scheduleScene(frames: frames, gates: gates)
                 }
-            } else {
-                show(closingPadlock: locking, screenSaver: false)
+                syncMusicPersistenceTimer(for: NotchMusicService.shared.playback)
+                syncLockScreenWakeAssertion()
             }
-            isScreenSaver = false
         } else {
             isScreenSaver = false
             hide(unlocking: !session.locked && session.canPresent, stopsSources: !session.canPresent)
@@ -184,11 +185,7 @@ final class NotchLockScreenService {
         lastObservedTrackID = NotchMusicService.shared.playback.map(NotchMusicIdentity.init)
         model.padlockOpen = closingPadlock
         model.islandRetracted = closingPadlock
-        let gates = NotchLockScreenModel.Gates(
-            music: NotchLockScreenSupport.showsMusic(), timer: NotchTimerSupport.isEnabled(),
-            agents: NotchAgentSupport.showsLiveActivity(),
-            downloads: NotchSupport.routes(.download), countdown: NotchCalendarSupport.showsCountdown(),
-            timeLeft: NotchCalendarSupport.showsTimeLeft())
+        let gates = currentGates()
         if model.gates != gates { model.gates = gates }
         let island = frames.island.map { placement in
             // Extend the panel 8 pts above screen.maxY (islandTopBleed) so the
@@ -202,14 +199,11 @@ final class NotchLockScreenService {
                 model: model, size: frame.size, cameraWidth: placement.cameraWidth, floating: placement.floating))
         }
         let panels = [island].compactMap { $0 }
-        guard !panels.isEmpty || (!screenSaver && (frames.row != nil || (gates.music && frames.player != nil))) else {
+        guard !panels.isEmpty || frames.row != nil || (gates.music && frames.player != nil) else {
             recycle(space); return
         }
-        if screenSaver && gates.music {
-            NotchMusicService.shared.start()
-        }
         // Joined before they are first shown, the windows belong to this
-        // Space alone and are drawn over the lock screen with it.
+        // Space alone and are drawn over the lock screen and screen saver.
         for panel in panels { space.add(panel) }
         space.setVisible(true)
         self.space = space
@@ -217,7 +211,8 @@ final class NotchLockScreenService {
         self.island = island
         self.isScreenSaver = screenSaver
         shownFrames = frames
-        if !screenSaver { scheduleScene(frames: frames, gates: gates) }
+        syncMusicPersistenceTimer(for: NotchMusicService.shared.playback)
+        scheduleScene(frames: frames, gates: gates)
         if closingPadlock {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                 guard let self, self.presentationGeneration == generation, self.space != nil else { return }
@@ -264,9 +259,17 @@ final class NotchLockScreenService {
                 }
                 self.lastObservedPlaying = nowPlaying
                 self.lastObservedTrackID = trackID
+                self.syncMusicPersistenceTimer(for: playback)
                 self.syncLockScreenWakeAssertion()
             }
         startEarlyUnlockWatch()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.space != nil else { return }
+                // Re-evaluate wall-clock pause timeout immediately on wake so
+                // tracks paused before sleep never linger on the lock screen.
+                self.syncMusicPersistenceTimer(for: NotchMusicService.shared.playback)
+            }
         // A display attached or rearranged while locked moves the clock, the
         // login controls and the camera; the scene and the padlock follow.
         screenObserver = NotificationCenter.default.addObserver(
@@ -278,45 +281,63 @@ final class NotchLockScreenService {
             }
     }
 
-    private func transitionToScreenSaver() {
-        sceneWork?.cancel(); sceneWork = nil
-        dismissArtExpandImmediately()
-        dismissLevelFeedbackImmediately()
-        guard !scene.isEmpty else { return }
-        let retiring = scene
-        let targetSpace = sceneSpace ?? space
-        scene = []
-        retiring.forEach { panel in
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.20
-                context.timingFunction = VorssaintMotion.smoothTiming
-                panel.animator().alphaValue = 0
-            }, completionHandler: {
-                panel.orderOut(nil)
-                targetSpace?.remove(panel)
-            })
-        }
-        sceneSpace?.setVisible(false)
-        NotchDownloadService.shared.stop()
-        NotchCalendarService.shared.stop()
-        AgentUsageService.shared.pause()
-        if island == nil {
-            if let space { recycle(space) }
-            self.space = nil
-        }
-    }
-
-    private func transitionToLockScreen() {
-        guard space != nil else { return }
-        let frames = Self.frames()
-        let gates = NotchLockScreenModel.Gates(
+    private func currentGates() -> NotchLockScreenModel.Gates {
+        NotchLockScreenModel.Gates(
             music: NotchLockScreenSupport.showsMusic(), timer: NotchTimerSupport.isEnabled(),
             agents: NotchAgentSupport.showsLiveActivity(),
             downloads: NotchSupport.routes(.download), countdown: NotchCalendarSupport.showsCountdown(),
             timeLeft: NotchCalendarSupport.showsTimeLeft())
-        if model.gates != gates { model.gates = gates }
-        scheduleScene(frames: frames, gates: gates)
-        self.shownFrames = frames
+    }
+
+    /// Mirrors iOS's timed Now Playing persistence: keeps paused controls
+    /// accessible for `pausedPersistenceTimeout` after active playback, then
+    /// smoothly fades them out so stale tracks aren't exposed later on wake.
+    private func syncMusicPersistenceTimer(for playback: NotchPlayback?) {
+        musicPersistenceWork?.cancel()
+        musicPersistenceWork = nil
+        guard let playback else {
+            model.musicPersistenceExpired = false
+            return
+        }
+        if playback.isPlaying {
+            if model.musicPersistenceExpired {
+                let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                withAnimation(VorssaintMotion.spring(VorssaintMotion.expandSpring, reduced: reduce)) {
+                    model.musicPersistenceExpired = false
+                }
+            }
+            return
+        }
+        if let remaining = NotchLockScreenSupport.remainingPausePersistence(
+            isPlaying: false,
+            lastActivePlaybackAt: NotchMusicService.shared.lastActivePlaybackAt
+        ) {
+            if model.musicPersistenceExpired {
+                model.musicPersistenceExpired = false
+            }
+            let generation = presentationGeneration
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.presentationGeneration == generation, self.space != nil else { return }
+                self.musicPersistenceWork = nil
+                guard NotchMusicService.shared.playback?.isPlaying != true else { return }
+                let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                withAnimation(VorssaintMotion.spring(VorssaintMotion.collapseSpring, reduced: reduce)) {
+                    self.model.musicPersistenceExpired = true
+                }
+                if self.model.artworkExpanded {
+                    self.model.collapseArtwork()
+                }
+            }
+            musicPersistenceWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
+        } else {
+            if !model.musicPersistenceExpired {
+                model.musicPersistenceExpired = true
+            }
+            if model.artworkExpanded {
+                model.collapseArtwork()
+            }
+        }
     }
 
     /// Keep hosting-view creation, glass layout and source discovery away
@@ -326,7 +347,7 @@ final class NotchLockScreenService {
         let generation = presentationGeneration
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.presentationGeneration == generation,
-                  let space = self.space, self.wasLocked, !self.isScreenSaver else { return }
+                  let space = self.space, self.wasLocked || self.isScreenSaver else { return }
             self.sceneWork = nil
             self.showScene(in: space, frames: frames, gates: gates)
         }
@@ -375,7 +396,7 @@ final class NotchLockScreenService {
         artExpandDismissWork = nil
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if expanded {
-            guard let space, !isScreenSaver else { model.resetPresentation(); return }
+            guard let space else { model.resetPresentation(); return }
             let main = CGMainDisplayID()
             guard let screenFrame = (NSScreen.screens.first(where: { $0.notchDisplayID == main }) ?? NSScreen.screens.first)?.frame else {
                 model.resetPresentation(); return
@@ -443,7 +464,7 @@ final class NotchLockScreenService {
     /// timeout while the user is enjoying the expanded music/lyrics view.
     /// Released immediately on collapse, pause, unlock, or screen saver.
     private func syncLockScreenWakeAssertion() {
-        let shouldHold = space != nil && !isScreenSaver && model.artworkExpanded
+        let shouldHold = space != nil && model.artworkExpanded
             && NotchMusicService.shared.playback?.isPlaying == true
         if shouldHold {
             if displayWakeAssertion == 0 {
@@ -492,7 +513,7 @@ final class NotchLockScreenService {
     /// never appears over the lock screen clock.
     @discardableResult
     func showLevelFeedback(_ notice: NotchNotice) -> Bool {
-        guard let space, !isScreenSaver else { return false }
+        guard let space else { return false }
         let geometry = NotchService.shared.geometry
         let isNotched = geometry.isNotched
             && NSScreen.screens.contains(where: { $0.frame == geometry.screen && $0.safeAreaInsets.top > 0 })
@@ -759,6 +780,9 @@ final class NotchLockScreenService {
     private func hide(unlocking: Bool, stopsSources: Bool) {
         stopEarlyUnlockWatch()
         sceneWork?.cancel(); sceneWork = nil
+        musicPersistenceWork?.cancel(); musicPersistenceWork = nil
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        wakeObserver = nil
         if stopsSources {
             if !scene.isEmpty {
                 NotchDownloadService.shared.stop()
@@ -785,7 +809,8 @@ final class NotchLockScreenService {
         levelDismissWork = nil
         levelPanelHideWork?.cancel()
         levelPanelHideWork = nil
-        if model.artworkExpanded || model.lyricsExpanded || model.levelNotice != nil || model.playerDismissed {
+        if model.artworkExpanded || model.lyricsExpanded || model.levelNotice != nil
+            || model.playerDismissed || model.musicPersistenceExpired {
             model.resetPresentation(resetDismissal: true)
             NotchLyricsStore.shared.hide()
         }

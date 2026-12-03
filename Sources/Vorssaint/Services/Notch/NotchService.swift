@@ -1331,11 +1331,11 @@ final class NotchService: ObservableObject {
         return !hasCallActivity && acceptsUserInteraction && (primaryCanShow || hasVisibleFeedbackCopy)
     }
 
-    /// True while the lock screen overlay is presented so Volume, Brightness,
-    /// and Keyboard Backlight keys stay routed to Vorssaint's lock screen HUD
-    /// instead of falling back to macOS's stock OSD over the clock.
+    /// True while the lock screen or screen saver overlay is presented so
+    /// Volume, Brightness, and Keyboard Backlight keys stay routed to
+    /// Vorssaint's unified notch HUD instead of macOS's stock OSD.
     var acceptsLockScreenLevelFeedback: Bool {
-        running && session.showsLockScreen && NotchLockScreenService.shared.isShowing
+        running && (session.showsLockScreen || session.showsScreenSaver) && NotchLockScreenService.shared.isShowing
     }
 
     var protectedWindowIDs: Set<CGWindowID> {
@@ -1507,7 +1507,8 @@ final class NotchService: ObservableObject {
         awaitsTrackNotice = false
         subscriptions.removeAll()
         stopPower()
-        if !session.showsLockScreen || !NotchLockScreenSupport.isEnabled() || !NotchLockScreenSupport.showsMusic() {
+        if !(session.showsLockScreen || session.showsScreenSaver)
+            || !NotchLockScreenSupport.isEnabled() || !NotchLockScreenSupport.showsMusic() {
             NotchMusicService.shared.stop()
         }
         NotchAudioLevelService.shared.stop()
@@ -3936,6 +3937,7 @@ final class NotchService: ObservableObject {
         let couldPresent = session.canPresent
         let timerCouldRun = session.canRunTimer
         let wasLocked = session.locked
+        let wasScreenSaver = session.showsScreenSaver
         change(&session)
         // An unlock is someone at the Mac, even when the display's wake is
         // announced after it.
@@ -3962,7 +3964,7 @@ final class NotchService: ObservableObject {
         // Sync key taps AFTER the lock screen overlay is shown or hidden so
         // volume and brightness keys stay routed to Vorssaint's lock screen HUD
         // while locked and return to the system when sleeping or off-console.
-        if couldPresent != session.canPresent || session.locked != wasLocked {
+        if couldPresent != session.canPresent || session.locked != wasLocked || session.showsScreenSaver != wasScreenSaver {
             if AppFeature.mixer.isAvailable { PreciseVolumeRollerService.shared.syncWithPreferences() }
             if AppFeature.brightness.isAvailable { BrightnessService.shared.syncWithPreferences() }
         }

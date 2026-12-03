@@ -7,6 +7,10 @@ import Combine
 final class NotchMusicService: ObservableObject {
     static let shared = NotchMusicService()
     @Published private(set) var playback: NotchPlayback?
+    /// Wall-clock timestamp of the most recent active (playing) reading.
+    /// Intentionally preserved across `stop()` / sleep so the lock screen &
+    /// screen saver can expire stale paused tracks accurately on wake.
+    private(set) var lastActivePlaybackAt: Date?
     @Published private(set) var sources: [NotchPlaybackSource] = []
     @Published private(set) var sourceIsAutomatic = true
     /// The chosen source, which the automatic player can stand in for while
@@ -298,7 +302,11 @@ final class NotchMusicService: ObservableObject {
             trackEnds.send()
         }
         updateArtwork(reading.artwork, tint: reading.tint, playback: reading.playback)
+        let wasPlaying = playback?.isPlaying == true
         playback = reading.playback
+        if reading.playback?.isPlaying == true || (wasPlaying && reading.playback != nil) {
+            lastActivePlaybackAt = Date()
+        }
         sources = reading.sources
         if let browsingSource, !reading.sources.contains(where: { $0.selection == browsingSource }) {
             self.browsingSource = nil

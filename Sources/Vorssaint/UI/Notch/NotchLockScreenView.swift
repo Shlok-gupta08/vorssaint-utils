@@ -26,15 +26,21 @@ final class NotchLockScreenModel: ObservableObject {
     @Published var artworkExpanded = false
     @Published var lyricsExpanded = false
     @Published var playerDismissed = false
+    @Published var musicPersistenceExpired = false
     @Published var levelNotice: NotchNotice?
     /// Invoked by `NotchLockScreenService` to present or dismiss the full-screen artwork panel.
     var onArtworkExpandChanged: ((Bool) -> Void)?
 
-    /// Keep the compact player persistent on the lock screen whenever a track
-    /// is available (even if paused or right after locking) so it can be
-    /// operated via mouse; hide only if explicitly dismissed with the hover `×`.
+    /// Shows the music widget on the lock screen & screen saver while actively
+    /// playing, or while paused within the iOS-style timed persistence window
+    /// after active playback (unless explicitly dismissed with the hover `×`).
     func showsMusic(_ playback: NotchPlayback?) -> Bool {
-        gates.music && !playerDismissed && playback != nil
+        guard gates.music, !playerDismissed, !musicPersistenceExpired, let playback else { return false }
+        return NotchLockScreenSupport.showsMusic(
+            isPlaying: playback.isPlaying,
+            lastActivePlaybackAt: NotchMusicService.shared.lastActivePlaybackAt,
+            dismissed: playerDismissed
+        )
     }
 
     func expandArtwork() {
@@ -54,7 +60,10 @@ final class NotchLockScreenModel: ObservableObject {
         artworkExpanded = false
         lyricsExpanded = false
         levelNotice = nil
-        if resetDismissal { playerDismissed = false }
+        if resetDismissal {
+            playerDismissed = false
+            musicPersistenceExpired = false
+        }
     }
 }
 

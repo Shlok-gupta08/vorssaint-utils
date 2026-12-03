@@ -39,6 +39,45 @@ enum NotchLockScreenSupport {
         isPlaying || playedWhileLocked
     }
 
+    /// How long a paused track stays visible on the lock screen and screen
+    /// saver after active playback ends (mirrors iOS Lock Screen Now Playing).
+    /// Wall-clock based so sleeping or closing the lid automatically expires
+    /// stale tracks before wake.
+    static let pausedPersistenceTimeout: TimeInterval = 10 * 60
+
+    /// Returns whether the lock screen / screen saver should display the music
+    /// widget at `now`: always while actively playing (unless dismissed with
+    /// the hover `×`), or while paused within `timeout` seconds of the most
+    /// recent active playback.
+    static func showsMusic(
+        isPlaying: Bool,
+        lastActivePlaybackAt: Date?,
+        now: Date = Date(),
+        dismissed: Bool = false,
+        timeout: TimeInterval = pausedPersistenceTimeout
+    ) -> Bool {
+        guard !dismissed else { return false }
+        if isPlaying { return true }
+        guard let lastActivePlaybackAt, timeout > 0 else { return false }
+        let elapsed = now.timeIntervalSince(lastActivePlaybackAt)
+        return elapsed >= 0 && elapsed < timeout
+    }
+
+    /// Remaining seconds before a paused widget expires from the lock screen
+    /// or screen saver, or `nil` if playing or already expired.
+    static func remainingPausePersistence(
+        isPlaying: Bool,
+        lastActivePlaybackAt: Date?,
+        now: Date = Date(),
+        timeout: TimeInterval = pausedPersistenceTimeout
+    ) -> TimeInterval? {
+        guard !isPlaying, let lastActivePlaybackAt, timeout > 0 else { return nil }
+        let elapsed = now.timeIntervalSince(lastActivePlaybackAt)
+        guard elapsed >= 0 else { return nil }
+        let remaining = timeout - elapsed
+        return remaining > 0 ? remaining : nil
+    }
+
     /// The timer is suspended while locked, so a countdown that reaches its
     /// end there is read as finished rather than stuck at zero.
     static func timerFinished(_ session: NotchTimerSession, at now: TimeInterval) -> Bool {

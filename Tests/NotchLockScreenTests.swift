@@ -165,6 +165,28 @@ enum NotchLockScreenTests {
                      && !NotchLockScreenSupport.showsMusic(isPlaying: false, playedWhileLocked: false),
                      "a song paused before locking stays off; one paused on the lock screen stays to be resumed")
 
+        // iOS-style timed persistence contracts (lock screen & screen saver).
+        let t0 = Date(timeIntervalSinceReferenceDate: 100_000)
+        let timeout = NotchLockScreenSupport.pausedPersistenceTimeout
+        suite.expect(timeout == 600, "default paused persistence timeout is 10 minutes")
+        suite.expect(NotchLockScreenSupport.showsMusic(isPlaying: true, lastActivePlaybackAt: nil, now: t0),
+                     "actively playing music always appears even without a prior timestamp")
+        suite.expect(!NotchLockScreenSupport.showsMusic(isPlaying: true, lastActivePlaybackAt: t0, now: t0, dismissed: true),
+                     "explicit hover dismissal hides the player until resumed")
+        suite.expect(!NotchLockScreenSupport.showsMusic(isPlaying: false, lastActivePlaybackAt: nil, now: t0),
+                     "a stale paused track with no recent active playback never appears on lock or wake")
+        suite.expect(NotchLockScreenSupport.showsMusic(isPlaying: false, lastActivePlaybackAt: t0, now: t0.addingTimeInterval(timeout - 1)),
+                     "a recently paused track stays visible within the timed persistence window")
+        suite.expect(!NotchLockScreenSupport.showsMusic(isPlaying: false, lastActivePlaybackAt: t0, now: t0.addingTimeInterval(timeout)),
+                     "a paused track expires automatically once the persistence timeout elapses")
+        suite.expect(!NotchLockScreenSupport.showsMusic(isPlaying: false, lastActivePlaybackAt: t0, now: t0.addingTimeInterval(3600)),
+                     "waking hours later expires any previously paused track by wall-clock time")
+        suite.expect(NotchLockScreenSupport.remainingPausePersistence(isPlaying: false, lastActivePlaybackAt: t0, now: t0.addingTimeInterval(120)) == timeout - 120,
+                     "remaining persistence reflects wall-clock elapsed time since active playback")
+        suite.expect(NotchLockScreenSupport.remainingPausePersistence(isPlaying: true, lastActivePlaybackAt: t0, now: t0) == nil
+                     && NotchLockScreenSupport.remainingPausePersistence(isPlaying: false, lastActivePlaybackAt: t0, now: t0.addingTimeInterval(timeout + 1)) == nil,
+                     "no expiry timer is scheduled while playing or after expiry")
+
         var countdown = NotchTimerSession()
         countdown.start(mode: .timer, minutes: 5, now: 100)
         suite.expect(!NotchLockScreenSupport.timerFinished(countdown, at: 399)

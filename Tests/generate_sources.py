@@ -582,7 +582,7 @@ def main():
           + "}\n")
     canvas = "Sources/Vorssaint/Services/Notch/NotchWindowHost.swift"
     lock = "Sources/Vorssaint/Services/Notch/NotchLockScreenService.swift"
-    write("NotchLockLifecycle.swift", "import Foundation\nimport SwiftUI\n"
+    write("NotchLockLifecycle.swift", "import AppKit\nimport Foundation\nimport SwiftUI\n"
           + "extension NotchLockLifecycleTests { final class Service: State {\n"
           + "".join(declaration(lock, prefix).replace("    private ", "    ", 1) for prefix in [
               "    func prepare()", "    func close()", "    private func scheduleScene(",
@@ -1071,7 +1071,7 @@ def main():
     music = "Sources/Vorssaint/Services/Notch/NotchMusicService.swift"
     write("NotchMusicControls.swift", "import AppKit\n\nextension NotchMusicCommandContract {\n"
           + "final class Service {\ntypealias Command = NotchPlaybackCommand\n"
-          + "var playback: NotchPlayback?\nvar generation = UUID()\nvar queueRequest: UUID?\n"
+          + "var playback: NotchPlayback?\nvar lastActivePlaybackAt: Date?\nvar generation = UUID()\nvar queueRequest: UUID?\n"
           + "var sources: [NotchPlaybackSource] = []\nvar sourceIsAutomatic = true\n"
           + "var artwork: NSObject?\nvar artworkTint: NotchArtworkTint?\n"
           + "func updateArtwork(_ image: NSImage?, tint: NotchArtworkTint?, playback: NotchPlayback?) { artwork = image; artworkTint = tint }\n"

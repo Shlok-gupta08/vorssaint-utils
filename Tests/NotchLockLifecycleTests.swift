@@ -62,12 +62,16 @@ enum NotchLockLifecycleTests {
         var artworkExpanded = false
         var lyricsExpanded = false
         var playerDismissed = false
+        var musicPersistenceExpired = false
         var levelNotice: Bool?
         mutating func resetPresentation(resetDismissal: Bool = false) {
             artworkExpanded = false
             lyricsExpanded = false
             levelNotice = nil
-            if resetDismissal { playerDismissed = false }
+            if resetDismissal {
+                playerDismissed = false
+                musicPersistenceExpired = false
+            }
         }
     }
     class State {
@@ -79,6 +83,7 @@ enum NotchLockLifecycleTests {
         var levelPanel: NotchLockScreenPanel?
         var levelDismissWork: DispatchWorkItem?
         var levelPanelHideWork: DispatchWorkItem?
+        var musicPersistenceWork: DispatchWorkItem?
         var island: NotchLockScreenPanel?
         var space: NotchOverlaySpace?
         var sceneSpace: NotchOverlaySpace?
@@ -88,6 +93,7 @@ enum NotchLockLifecycleTests {
         var padlockWork: DispatchWorkItem?
         var playbackSubscription: Bool?
         var screenObserver: NSObjectProtocol?
+        var wakeObserver: NSObjectProtocol?
         var presentationGeneration = 0
         var wasLocked = false
         var isScreenSaver = false
