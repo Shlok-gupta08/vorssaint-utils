@@ -4,8 +4,8 @@
 import AppKit
 import SwiftUI
 
-/// Directory construction is much more expensive than selecting an existing
-/// row. Rebuild only when its language, icon source or availability changes.
+/// Search cache for Settings. Rebuild only when language, icon source, or
+/// feature availability changes.
 private final class SettingsDirectoryCache {
     private struct Key: Equatable {
         let language: AppLanguage
@@ -13,26 +13,8 @@ private final class SettingsDirectoryCache {
         let featureRevision: Int
     }
 
-    private var navigationKey: Key?
-    private(set) var sections: [SettingsSidebarSection] = []
-    private(set) var items: [SettingsSidebarItem] = []
     private var searchKey: Key?
     private var searchItems: [SettingsSearchItem] = []
-
-    func navigation(strings: Strings, language: AppLanguage,
-                    superKeySource: SuperKeySource, featureRevision: Int,
-                    isAvailable: (AppFeature) -> Bool) -> [SettingsSidebarSection] {
-        let key = Key(language: language, superKeySource: superKeySource,
-                      featureRevision: featureRevision)
-        if navigationKey != key {
-            sections = SettingsDirectory.sidebarSections(
-                strings, language: language, superKeySource: superKeySource,
-                isAvailable: isAvailable)
-            items = sections.flatMap(\.items)
-            navigationKey = key
-        }
-        return sections
-    }
 
     func search(strings: Strings, language: AppLanguage,
                 superKeySource: SuperKeySource, featureRevision: Int) -> [SettingsSearchItem] {
@@ -47,8 +29,9 @@ private final class SettingsDirectoryCache {
     }
 }
 
-/// Settings window with named tools in the sidebar. The detail keeps each
-/// tool's existing settings and section anchor.
+/// Redesigned Vorssaint Settings window organized around 13 focused workspaces
+/// across 4 groups (Overview, Experience, Productivity, System) with unified
+/// pill-tab headers, a Home command center, and instant ⌘F global search.
 struct SettingsView: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var router = SettingsRouter.shared
@@ -58,8 +41,6 @@ struct SettingsView: View {
     @State private var searchQuery = ""
     @State private var activeSearchIndex: Int?
     @State private var directoryCache = SettingsDirectoryCache()
-    @State private var collapsedSectionIDs: Set<Int> = []
-    @State private var navigationFromSidebar = false
     @FocusState private var sidebarSearchFocused: Bool
 
     private struct SearchResultsSnapshot: Equatable {
@@ -83,36 +64,19 @@ struct SettingsView: View {
         }
     }
 
-    private var sidebarSections: [SettingsSidebarSection] {
-        directoryCache.navigation(
-            strings: l10n.s, language: l10n.language,
-            superKeySource: SuperKeySource.sanitized(superKeySourceRaw),
-            featureRevision: features.revision,
-            isAvailable: { features.isAvailable($0) })
+    private var activeWorkspace: SettingsWorkspace {
+        SettingsWorkspace.workspace(for: router.destination)
     }
 
-    private var sidebarItems: [SettingsSidebarItem] {
-        _ = sidebarSections
-        return directoryCache.items
-    }
-
-    private var sidebarSelection: Binding<SettingsSidebarItem.ID?> {
+    private var workspaceSelection: Binding<SettingsWorkspace?> {
         Binding(
-            get: {
-                SettingsSidebarSupport.selection(for: router.destination, in: sidebarItems,
-                                                 preferredID: router.sidebarFeature.map { .feature($0) })
-            },
-            set: { selectedID in
-                guard let selectedID,
-                      let item = sidebarItems.first(where: { $0.id == selectedID }) else { return }
-                let feature: AppFeature?
-                if case .feature(let selectedFeature) = selectedID {
-                    feature = selectedFeature
-                } else {
-                    feature = nil
-                }
-                navigationFromSidebar = true
-                router.request(item.destination, sidebarFeature: feature)
+            get: { activeWorkspace },
+            set: { selected in
+                guard let selected else { return }
+                let dest = selected.defaultDestination(
+                    strings: l10n.s, language: l10n.language,
+                    isAvailable: { features.isAvailable($0) })
+                router.request(dest)
             }
         )
     }
@@ -133,19 +97,10 @@ struct SettingsView: View {
 
         NavigationSplitView {
             sidebar(searchResults: searchResults)
-                .navigationSplitViewColumnWidth(min: 198, ideal: 210, max: 240)
+                .navigationSplitViewColumnWidth(min: 214, ideal: 228, max: 256)
         } detail: {
-            // NavigationSplitView's detail slot sometimes queries its content
-            // for an unconstrained ideal size (settling the divider, or on a
-            // page switch). `List` answers that with its full content height
-            // rather than a viewport size the way `ScrollView` does, and
-            // `.frame(maxHeight: .infinity)` only bounds a size it is given,
-            // not one it is asked to report - so a few hundred rows (Kill
-            // Process) grew the whole window. `GeometryReader` reports the
-            // real space it was actually given for normal layout, and ~zero
-            // when asked for an unconstrained ideal size, breaking the chain.
             GeometryReader { geometry in
-                detail
+                workspaceDetail
                     .settingsSectionFocus(for: router.page)
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             }
@@ -169,13 +124,27 @@ struct SettingsView: View {
                 }
                 .disabled(!router.canGoForward(isPageVisible: isPageVisible))
                 .help(strings.forward)
+
+                if router.page != .home {
+                    Button {
+                        router.request(.init(.home))
+                    } label: {
+                        Label("Home", systemImage: "house")
+                    }
+                    .help("Return to Home Overview")
+                }
             }
         }
-        .frame(minWidth: 772, maxWidth: .infinity, minHeight: 528, maxHeight: .infinity)
-        .onAppear {
-            ensureVisiblePage()
-            expandSelectedSection()
+        .background {
+            // Instant ⌘F shortcut focuses sidebar search from anywhere in Settings.
+            Button("") { sidebarSearchFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
         }
+        .frame(minWidth: 772, maxWidth: .infinity, minHeight: 528, maxHeight: .infinity)
+        .onAppear { ensureVisiblePage() }
         .onChange(of: features.revision) { _, _ in ensureVisiblePage() }
         .onChange(of: searchResults, initial: true) { previous, current in
             updateSearchSelection(previous: previous, current: current)
@@ -187,53 +156,24 @@ struct SettingsView: View {
         }
     }
 
-    /// macOS 27 backs the pinned sidebar search field with a hard top scroll
-    /// edge, so rows fade out cleanly under it. On macOS 26 that effect does
-    /// not render inside split-view sidebars and the pinned field has no
-    /// backing of its own, so rows slid legibly across the placeholder
-    /// (issues #183, #254); there the field lives on a fixed header above the
-    /// list, where rows can never reach it. Earlier systems keep the classic
-    /// opaque sidebar chrome.
-    @ViewBuilder
     private func sidebar(searchResults: SearchResultsSnapshot) -> some View {
-#if compiler(>=6.2)
-        if #available(macOS 27, *) {
+        VStack(spacing: 0) {
+            SidebarSearchField(query: $searchQuery, isFocused: $sidebarSearchFocused)
             sidebarList(searchResults: searchResults)
-                .searchable(text: $searchQuery,
-                            placement: .sidebar,
-                            prompt: l10n.s.settingsSearchPlaceholder)
-                .scrollEdgeEffectStyle(.hard, for: .top)
-        } else if #available(macOS 26, *) {
-            VStack(spacing: 0) {
-                SidebarSearchField(query: $searchQuery, isFocused: $sidebarSearchFocused)
-                sidebarList(searchResults: searchResults)
-            }
-        } else {
-            sidebarList(searchResults: searchResults)
-                .searchable(text: $searchQuery,
-                            placement: .sidebar,
-                            prompt: l10n.s.settingsSearchPlaceholder)
         }
-#else
-        sidebarList(searchResults: searchResults)
-            .searchable(text: $searchQuery,
-                        placement: .sidebar,
-                        prompt: l10n.s.settingsSearchPlaceholder)
-#endif
     }
 
     private var hasSearchQuery: Bool {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    @ViewBuilder
     private func sidebarList(searchResults: SearchResultsSnapshot) -> some View {
         ScrollViewReader { proxy in
-            List(selection: sidebarSelection) {
+            List(selection: workspaceSelection) {
                 if hasSearchQuery {
                     searchResultRows(searchResults)
                 } else {
-                    normalSidebarRows
+                    workspaceSidebarRows
                 }
             }
             .listStyle(.sidebar)
@@ -246,25 +186,6 @@ struct SettingsView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(id) }
                 }
             }
-            .onChange(of: hasSearchQuery) { _, searching in
-                // The list stays in place across a search so the field keeps
-                // focus, which also keeps the results' scroll offset. Centering
-                // the chosen tool brings it back into view; near the top, the
-                // pages clamp to where a fresh list starts, and a top anchor
-                // would leave the list's inset hidden.
-                guard !searching else { return }
-                expandSelectedSection()
-                DispatchQueue.main.async { scrollSidebarToSelection(proxy) }
-            }
-            .onChange(of: router.requestID) { _, _ in
-                // A click in the sidebar is already visible. Only external
-                // routes need to reveal and scroll to their destination.
-                let fromSidebar = navigationFromSidebar
-                navigationFromSidebar = false
-                guard !fromSidebar else { return }
-                expandSelectedSection()
-                DispatchQueue.main.async { scrollSidebarToSelection(proxy) }
-            }
             .background {
                 SearchKeyMonitor(customSearchFocused: sidebarSearchFocused) { keyCode in
                     handleSearchKey(keyCode, searchResults: searchResults.items)
@@ -273,74 +194,58 @@ struct SettingsView: View {
         }
     }
 
-    private var selectedSidebarItem: SettingsSidebarItem.ID? {
-        let items = sidebarItems
-        return SettingsSidebarSupport.selection(for: router.destination, in: items,
-                                                preferredID: router.sidebarFeature.map { .feature($0) })
-            ?? items.first?.id
-    }
-
-    private func scrollSidebarToSelection(_ proxy: ScrollViewProxy) {
-        guard !hasSearchQuery, let selected = selectedSidebarItem else { return }
-        proxy.scrollTo(selected, anchor: .center)
-    }
-
-    private func expandSelectedSection() {
-        guard let selected = selectedSidebarItem,
-              let section = sidebarSections.first(where: { section in
-                  section.items.contains(where: { $0.id == selected })
-              }) else { return }
-        collapsedSectionIDs.remove(section.id)
-    }
-
     @ViewBuilder
-    private var normalSidebarRows: some View {
-        let sections = sidebarSections
-        let items = directoryCache.items
-        let selectedID = SettingsSidebarSupport.selection(for: router.destination, in: items,
-                                                          preferredID: router.sidebarFeature.map { .feature($0) })
-        ForEach(sections) { section in
-            Section {
-                if !collapsedSectionIDs.contains(section.id) {
-                    ForEach(section.items) { item in
-                        HStack(spacing: 9) {
-                            Image(systemName: item.icon)
-                                .foregroundStyle(selectedID == item.id
-                                    ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
-                                .frame(width: 18)
-                            Text(item.title)
+    private var workspaceSidebarRows: some View {
+        let selected = activeWorkspace
+        ForEach(SettingsWorkspaceGroup.allCases) { group in
+            let visible = group.workspaces.filter {
+                $0.isVisible(strings: l10n.s, language: l10n.language, isAvailable: { features.isAvailable($0) })
+            }
+            if !visible.isEmpty {
+                Section(group.title) {
+                    ForEach(visible) { workspace in
+                        let isSelected = workspace == selected
+                        HStack(spacing: 10) {
+                            SettingsSidebarIconTile(
+                                symbol: workspace.icon,
+                                tint: workspace.tint,
+                                size: 22,
+                                symbolSize: 11,
+                                selected: isSelected
+                            )
+                            Text(workspace.title(strings: l10n.s, language: l10n.language))
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                .lineLimit(1)
                         }
-                        .tag(item.id)
-                        .id(item.id)
-                        .help(item.title)
+                        .padding(.vertical, 1)
+                        .tag(workspace)
+                        .id(workspace)
+                        .help(workspace.subtitle(strings: l10n.s, language: l10n.language))
                     }
                 }
-            } header: {
-                Button {
-                    if !collapsedSectionIDs.insert(section.id).inserted {
-                        collapsedSectionIDs.remove(section.id)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: collapsedSectionIDs.contains(section.id)
-                            ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .frame(width: 12)
-                        Text(section.title)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
             }
         }
     }
 
     @ViewBuilder
     private func searchResultRows(_ searchResults: SearchResultsSnapshot) -> some View {
-        ForEach(searchResults.groups, id: \.parentSuggestion.id) { group in
-            searchPageRow(group, searchResults: searchResults)
-            ForEach(group.suggestions) { suggestion in
-                searchSuggestionRow(suggestion, searchResults: searchResults)
+        if searchResults.items.isEmpty {
+            VStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.title3)
+                    .foregroundStyle(.tertiary)
+                Text("No matching settings")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+        } else {
+            ForEach(searchResults.groups, id: \.parentSuggestion.id) { group in
+                searchPageRow(group, searchResults: searchResults)
+                ForEach(group.suggestions) { suggestion in
+                    searchSuggestionRow(suggestion, searchResults: searchResults)
+                }
             }
         }
     }
@@ -350,12 +255,23 @@ struct SettingsView: View {
         let suggestion = group.parentSuggestion
         let selectionIndex = searchResults.items.firstIndex { $0.id == suggestion.id }
         let isSelected = selectionIndex == activeSearchIndex
+        let workspace = SettingsWorkspace.workspace(for: group.pageItem.destination)
         return Button {
             requestSearchItem(suggestion)
         } label: {
-            Label(group.pageItem.title, systemImage: group.pageItem.icon)
-                .fontWeight(.semibold)
-                .searchResultRowStyle(isSelected: isSelected)
+            HStack(spacing: 8) {
+                SettingsSidebarIconTile(symbol: workspace.icon, tint: workspace.tint, size: 20, symbolSize: 10)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(group.pageItem.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                    Text(workspace.title(strings: l10n.s, language: l10n.language))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .searchResultRowStyle(isSelected: isSelected)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -370,6 +286,7 @@ struct SettingsView: View {
             requestSearchItem(suggestion)
         } label: {
             Label(suggestion.title, systemImage: suggestion.icon)
+                .font(.system(size: 12))
                 .searchResultRowStyle(isSelected: isSelected)
                 .padding(.leading, 18)
         }
@@ -381,6 +298,12 @@ struct SettingsView: View {
     private func handleSearchKey(_ keyCode: UInt16,
                                   searchResults: [SettingsSearchSuggestion]) -> Bool {
         switch keyCode {
+        case 53: // Escape clears search
+            guard hasSearchQuery else { return false }
+            searchQuery = ""
+            activeSearchIndex = nil
+            sidebarSearchFocused = false
+            return true
         case 126: // Up
             guard !searchResults.isEmpty else { return false }
             activeSearchIndex = SettingsSearchSupport.moveSelection(
@@ -473,7 +396,7 @@ struct SettingsView: View {
             private static func isNavigationKey(_ event: NSEvent) -> Bool {
                 let blockedModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
                 guard event.modifierFlags.intersection(blockedModifiers).isEmpty else { return false }
-                return [UInt16(126), 125, 36, 76].contains(event.keyCode)
+                return [UInt16(53), 126, 125, 36, 76].contains(event.keyCode)
             }
 
             private static func isSidebarSearchEditor(_ editor: NSTextView,
@@ -489,32 +412,26 @@ struct SettingsView: View {
     private func requestSearchItem(_ suggestion: SettingsSearchSuggestion) {
         activeSearchIndex = nil
         let routed = SettingsSearchSupport.route(for: suggestion)
+        let titleLower = suggestion.title.lowercased()
+        if routed.destination.page == .notch,
+           titleLower.contains("face id") || titleLower.contains("face unlock") || titleLower.contains("lock screen") {
+            router.notchTabHint = "privacy"
+        }
         router.request(routed.destination, targetFeature: routed.targetFeature,
                        sidebarFeature: suggestion.item.feature)
     }
 
-    /// The selected page can leave the sidebar when its last feature is
-    /// switched off in the hub; fall back to the hub itself, where the
-    /// feature can be brought back.
     private func ensureVisiblePage() {
         if !isPageVisible(router.page) {
-            router.page = .features
+            router.request(.init(.features), replacingVisit: true)
             return
         }
-        guard router.destination.sectionAnchor != nil,
-              !sidebarItems.contains(where: { $0.destination == router.destination }) else { return }
-        switch router.page {
-        case .general:
-            // General stays visible when one of its tools is uninstalled.
-            router.request(FeatureSettingsDestination(.general), replacingVisit: true)
-        case .energy:
-            // Energy has no overview row. A history visit to an uninstalled
-            // tool should show another available tool, not an empty detail.
-            if let available = sidebarItems.first(where: { $0.destination.page == .energy }) {
-                router.request(available.destination, replacingVisit: true)
-            }
-        default:
-            break
+        let workspace = activeWorkspace
+        let tabs = workspace.tabs(strings: l10n.s, language: l10n.language,
+                                  isAvailable: { features.isAvailable($0) })
+        if !tabs.isEmpty, workspace.activeTab(for: router.destination, in: tabs) == nil,
+           let fallback = tabs.first {
+            router.request(fallback.destination, sidebarFeature: fallback.sidebarFeature, replacingVisit: true)
         }
     }
 
@@ -523,53 +440,88 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private var detail: some View {
-        switch router.page {
-        case .general:
-            if let anchor = router.destination.sectionAnchor,
-               [.panelConfiguration, .mixer, .soundOutputSwitcher,
-                .audioPriority, .musicBlocking].contains(anchor),
-               sidebarItems.contains(where: { $0.destination == router.destination }) {
-                GeneralToolSettings(anchor: anchor)
-            } else {
-                GeneralSettings()
+    private var workspaceDetail: some View {
+        let workspace = activeWorkspace
+        let tabs = workspace.tabs(strings: l10n.s, language: l10n.language,
+                                  isAvailable: { features.isAvailable($0) })
+        let selectedTab = workspace.activeTab(for: router.destination, in: tabs)
+
+        if tabs.isEmpty {
+            detailPageContent(workspace: workspace, selectedTab: nil)
+        } else {
+            SettingsWorkspaceShell(
+                workspace: workspace,
+                title: workspace.title(strings: l10n.s, language: l10n.language),
+                subtitle: workspace.subtitle(strings: l10n.s, language: l10n.language),
+                tabs: tabs,
+                selectedTabID: selectedTab?.id,
+                onSelectTab: { tab in
+                    router.request(tab.destination, sidebarFeature: tab.sidebarFeature)
+                }
+            ) {
+                detailPageContent(workspace: workspace, selectedTab: selectedTab)
             }
-        case .features: FeatureHubSettings()
-        case .dictation: DictationSettings()
-        case .textSnippets: TextSnippetsSettings()
-        case .notch: NotchSettings()
-        case .agents: AIAgentsSettingsView()
-        case .teleprompter: TeleprompterSettingsView()
-        case .radialMenu: RadialMenuSettings()
-        case .commandBar: CommandBarSettings()
-        case .energy: EnergySettings(focus: router.destination.sectionAnchor)
-        case .monitor: MonitorSettings()
-        case .mouse: MouseSettings()
-        case .switcher: SwitcherSettings()
-        case .dock: DockSettings()
-        case .keyDebounce: KeyboardDebounceSettings()
-        case .superKey: SuperKeySettings()
-        case .cutPaste: CutPasteSettings()
-        case .autoQuit: AutoQuitSettings()
-        case .quitProtection: QuitProtectionSettings()
-        case .uninstaller: UninstallerView()
-        case .killProcess: KillProcessView()
-        case .portManager: PortManagerView()
-        case .urlCleaner: URLCleanerSettings()
-        case .cleaner: CleanerSettings()
-        case .homebrew: HomebrewSettings()
-        case .appUpdates: AppUpdatesSettings()
-        case .media: MediaSettings()
-        case .clipboard: ClipboardSettings()
-        case .quickTools: QuickToolsSettings()
-        case .screenshot: ScreenCaptureSettings()
-        case .windowLayout: WindowLayoutSettings()
-        case .shelf: ShelfSettings()
-        case .shortcuts: ShortcutsSettings()
-        case .advanced: AdvancedSettings()
-        case .about: AboutSettings()
-        case .releaseNotes: ReleaseNotesSettings()
-        case .support: SupportSettings()
+        }
+    }
+
+    @ViewBuilder
+    private func detailPageContent(workspace: SettingsWorkspace, selectedTab: SettingsWorkspaceTab?) -> some View {
+        // Combined workspace tabs that unite closely related tools cleanly.
+        if workspace == .sound, selectedTab?.id == "audioRouting" {
+            SettingsAudioRoutingView()
+        } else if workspace == .sound, selectedTab?.id == "micMute" {
+            SettingsMicMuteView()
+        } else if workspace == .displayEnergy, selectedTab?.id == "displays" {
+            SettingsDisplaysBrightnessView()
+        } else {
+            switch router.page {
+            case .home:
+                SettingsHomeView(onFocusSearch: { sidebarSearchFocused = true })
+            case .general:
+                if let anchor = router.destination.sectionAnchor,
+                   [.panelConfiguration, .mixer, .soundOutputSwitcher,
+                    .audioPriority, .musicBlocking].contains(anchor) {
+                    GeneralToolSettings(anchor: anchor)
+                } else {
+                    GeneralSettings()
+                }
+            case .features: FeatureHubSettings()
+            case .dictation: DictationSettings()
+            case .textSnippets: TextSnippetsSettings()
+            case .notch: NotchSettings()
+            case .agents: AIAgentsSettingsView()
+            case .teleprompter: TeleprompterSettingsView()
+            case .radialMenu: RadialMenuSettings()
+            case .commandBar: CommandBarSettings()
+            case .energy: EnergySettings(focus: router.destination.sectionAnchor)
+            case .monitor: MonitorSettings()
+            case .mouse: MouseSettings()
+            case .switcher: SwitcherSettings()
+            case .dock: DockSettings()
+            case .keyDebounce: KeyboardDebounceSettings()
+            case .superKey: SuperKeySettings()
+            case .cutPaste: CutPasteSettings()
+            case .autoQuit: AutoQuitSettings()
+            case .quitProtection: QuitProtectionSettings()
+            case .uninstaller: UninstallerView()
+            case .killProcess: KillProcessView()
+            case .portManager: PortManagerView()
+            case .urlCleaner: URLCleanerSettings()
+            case .cleaner: CleanerSettings()
+            case .homebrew: HomebrewSettings()
+            case .appUpdates: AppUpdatesSettings()
+            case .media: MediaSettings()
+            case .clipboard: ClipboardSettings()
+            case .quickTools: QuickToolsSettings()
+            case .screenshot: ScreenCaptureSettings()
+            case .windowLayout: WindowLayoutSettings()
+            case .shelf: ShelfSettings()
+            case .shortcuts: ShortcutsSettings()
+            case .advanced: AdvancedSettings()
+            case .about: AboutSettings()
+            case .releaseNotes: ReleaseNotesSettings()
+            case .support: SupportSettings()
+            }
         }
     }
 }

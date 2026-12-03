@@ -52,7 +52,7 @@ enum AgentAntigravityUsageTests {
                      "unstructured model response cannot masquerade as quota")
 
         // Verify explicit separation of Official CLI vs T3 quota sources.
-        let suiteName = "vorssaint.antigravity.quota.source.\(UUID().uuidString)"
+        let suiteName = "com.vorssaint.tests.antigravity.quota.source.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let tempHome = FileManager.default.temporaryDirectory.appending(path: "vorssaint-ag-home-\(UUID().uuidString)")

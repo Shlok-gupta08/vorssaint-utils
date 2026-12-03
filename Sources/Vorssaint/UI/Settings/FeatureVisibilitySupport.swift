@@ -7,6 +7,7 @@ import Foundation
 /// The Settings pages. Lives here (without SwiftUI) so the visibility rules
 /// below and the unit tests can reason about pages without pulling UI in.
 enum SettingsPage: Hashable {
+    case home
     case dictation
     case general, features, energy, monitor
     case mouse, switcher, dock, keyDebounce, superKey, cutPaste, autoQuit, quitProtection, cleaner, uninstaller, urlCleaner, homebrew, appUpdates, media, clipboard, windowLayout, shelf, quickTools, textSnippets, screenshot, radialMenu, commandBar, killProcess, portManager, notch, agents, teleprompter
@@ -149,6 +150,9 @@ final class SettingsRouter: ObservableObject {
     /// One-shot hint for the Dynamic Island page, so a section of the island
     /// can open its own options. Consumed and cleared on arrival.
     @Published var notchModule: NotchModule?
+    /// One-shot hint for opening a specific Dynamic Island settings tab (e.g.
+    /// `"privacy"` for Lock Screen & Face ID) from Home or Search.
+    @Published var notchTabHint: String?
 
     private var history = [HistoryEntry(destination: FeatureSettingsDestination(.general),
                                         sidebarFeature: nil)]
@@ -213,6 +217,7 @@ final class SettingsRouter: ObservableObject {
         isTraversingHistory = true
         cleanerTool = nil
         notchModule = nil
+        notchTabHint = nil
         let entry = history[index]
         request(entry.destination, sidebarFeature: entry.sidebarFeature)
         isTraversingHistory = false
@@ -404,7 +409,7 @@ enum FeatureVisibilitySupport {
         case .teleprompter: return [.teleprompter]
         case .radialMenu: return [.radialMenu]
         case .commandBar: return [.commandBar]
-        case .general, .features, .shortcuts, .advanced, .about, .releaseNotes, .support:
+        case .home, .general, .features, .shortcuts, .advanced, .about, .releaseNotes, .support:
             return []
         }
     }

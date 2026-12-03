@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.5.0] - 2026-12-03
+
+### Summary
+Vorssaint 3.5.0 introduces a ground-up redesigned Settings window built around 13 focused workspaces and a Home Command Center, adds sub-1-second convenience Face ID Unlock with an iOS Dynamic Island drop-down animation, upgrades Lock Screen Music & Lyrics across every language and non-notched displays, and cleanly separates Antigravity Official CLI quota tracking from T3 live activity.
+
+### Settings Redesign
+- Replaced the 70-row flat sidebar with **13 color-badged workspaces** organized into 4 clean groups (**Overview**, **Experience**, **Productivity**, **System**) with unified top headers and pill-tab navigation.
+- Added a **Home Command Center** featuring active feature metrics, live System Permissions health pills with 1-click grants, Core Experience status cards (including 1-click access to Face ID & Lock Screen), and universal `⌘F` search with workspace breadcrumbs.
+- Added instant inline multi-token search directly inside the **Features** hub.
+
+### Dynamic Island, Face ID & Lock Screen
+- Added opt-in **Convenience Face ID Unlock** powered by an on-device INT8 CoreML SFace model (~3ms on Apple Neural Engine) with GPU low-light compensation, Fast (~0.5s) and Liveness modes, instant wake/lid-open scanning, deliberate-lock notch-hover activation, and a buttery iOS Dynamic Island Face ID drop-down & checkmark animation (on both notched and floating displays).
+- Upgraded Lock Screen Music & Lyrics with a left-side Like button, a unified right-side Lyrics button (expands album art + lyrics from compact and toggles lyrics in expanded view), a clean single bottom-right close button, zero-redraw 120Hz GPU unlock dissolve (for both Touch ID and Face ID), and cross-language `NSLayoutManager` lyric rendering.
+- Fixed smooth native spring expansion when clicking the Vorssaint menu bar icon while a live activity is active.
+
+### AI Agents
+- Separated **Antigravity (Official CLI)** `agy /usage` quota fetching from optional legacy T3 token polling, simplified quota rows to clean `Session` / `Week` labels, added an expanded-view account visibility toggle, and decoupled per-account usage card switches from T3 live activity tracking.
+
 ## [Unreleased]
 
 ### Summary

@@ -191,6 +191,7 @@ struct NotchSettings: View {
         }
         .onAppear(perform: consumeModuleHint)
         .onChange(of: router.notchModule) { _, _ in consumeModuleHint() }
+        .onChange(of: router.notchTabHint) { _, _ in consumeModuleHint() }
     }
 
     @ViewBuilder private var settingsDetail: some View {
@@ -320,6 +321,11 @@ struct NotchSettings: View {
 
     /// A section of the island can ask for its own options; the hint is one-shot.
     private func consumeModuleHint() {
+        if let tabHint = router.notchTabHint {
+            router.notchTabHint = nil
+            settingsQuery = ""
+            if tabHint == "privacy" { tab = .privacy }
+        }
         guard let module = router.notchModule else { return }
         router.notchModule = nil
         selectedModule = module

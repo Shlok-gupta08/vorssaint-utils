@@ -214,7 +214,7 @@ final class NotchFaceUnlockService: ObservableObject {
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.scanGeneration == generation, self.isTesting else { return }
             self.stopAll()
-            self.testResultText = "No match within \(String(format: "%.1fs", mode.scanTimeout))"
+            self.testResultText = "No match within \(String(format: "%.1fs", locale: Locale.current, mode.scanTimeout))"
         }
         timeoutWork = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + mode.scanTimeout, execute: timeout)

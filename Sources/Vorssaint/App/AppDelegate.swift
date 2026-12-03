@@ -1620,6 +1620,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             ? popoverAnchor?.screen ?? popover.contentViewController?.view.window?.screen
             : nil) ?? NSScreen.withMouse
         let createdWindow = settingsWindow == nil
+        if createdWindow,
+           SettingsRouter.shared.page == .general,
+           SettingsRouter.shared.destination.sectionAnchor == nil,
+           SettingsRouter.shared.pendingDestinationRequest == nil {
+            SettingsRouter.shared.request(.init(.home), replacingVisit: true)
+        }
         if settingsWindow == nil {
             let host = NSHostingController(rootView: SettingsView())
             // Empty on purpose: any automatic option here (.intrinsicContentSize,

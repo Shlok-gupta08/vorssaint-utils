@@ -57,7 +57,7 @@ enum NotchSettingsTab: Int, CaseIterable, Identifiable {
                      "extension shortcut button left right bottom position rename reorder add", "resting idle pause playing music live activity",
                      "notification alert banner volume brightness battery microphone feedback track accessory capture clipboard",
                      "hover click activation delay gesture haptic open reopen home", "destination route separate window quick panel tools shelf captures scratchpad",
-                     "privacy screenshot recording lock screen sound capture"]
+                     "privacy screenshot recording lock screen sound capture face id face unlock liveness"]
         let editor = FeatureStrings.notchEditor(language)
         let text = FeatureStrings.notch(language)
         let localized: [String]
@@ -100,7 +100,7 @@ enum NotchSettingsWorkspace: Int, CaseIterable, Identifiable {
     var symbol: String { sections[0].symbol }
     func title(_ language: AppLanguage) -> String {
         if language == .enUS {
-            return ["Quick setup", "Design & displays", "Content & buttons", "Activities & alerts", "Behavior", "Privacy"][rawValue]
+            return ["Quick setup", "Design & displays", "Content & buttons", "Activities & alerts", "Behavior", "Lock & Privacy"][rawValue]
         }
         return sections[0].title(language)
     }
