@@ -904,10 +904,12 @@ enum DefaultsKey {
     static let notchLockScreen = "notchLockScreen" // music and live activities over the lock screen
     static let notchLockSounds = "notchLockSounds" // padlock sounds as the Mac locks and unlocks
     static let notchFaceUnlockEnabled = "notchFaceUnlockEnabled" // opt-in convenience Face ID unlock on lock screen
-    static let notchFaceUnlockMode = "notchFaceUnlockMode" // NotchFaceUnlockMode.rawValue ("fast" / "balanced" / "liveness")
+    static let notchFaceUnlockMode = "notchFaceUnlockMode" // NotchFaceUnlockMode.rawValue ("fast" / "liveness")
     static let notchFaceUnlockAutoScan = "notchFaceUnlockAutoScan" // automatically scan on wake / lid open
+    static let notchFaceUnlockAutoRetries = "notchFaceUnlockAutoRetries" // 0...3 automatic retries on scan failure
     static let notchFaceUnlockWarningAcknowledged = "notchFaceUnlockWarningAcknowledged" // first-time 2D Face ID disclaimer accepted
     static let notchFaceUnlockAllowExternalCameras = "notchFaceUnlockAllowExternalCameras" // opt-in external physical webcams (virtual cameras remain blocked)
+    static let notchFaceUnlockDarkRoomFillLight = "notchFaceUnlockDarkRoomFillLight" // brighten screen white during scans in very dark rooms
     // Legacy inverse preference; the explicit visibility switch supersedes it.
     static let notchHideInCaptures = "notchHideInCaptures"
     static let panelControlNotch = "panelControlNotch"
@@ -1510,8 +1512,10 @@ enum Defaults {
         DefaultsKey.notchFaceUnlockEnabled: false,
         DefaultsKey.notchFaceUnlockMode: "fast",
         DefaultsKey.notchFaceUnlockAutoScan: true,
+        DefaultsKey.notchFaceUnlockAutoRetries: 1,
         DefaultsKey.notchFaceUnlockWarningAcknowledged: false,
         DefaultsKey.notchFaceUnlockAllowExternalCameras: false,
+        DefaultsKey.notchFaceUnlockDarkRoomFillLight: false,
         DefaultsKey.notchHideInCaptures: false,
         DefaultsKey.panelControlNotch: true,
         DefaultsKey.radialMenuEnabled: false,

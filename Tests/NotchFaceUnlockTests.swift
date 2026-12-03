@@ -47,6 +47,52 @@ enum NotchFaceUnlockTests {
         suite.expect(best > 0.999, "best-of-N bank returns the closest enrolled pose template")
         suite.expect(NotchFaceUnlockMath.bestMatchScore(embedding: probe, bank: []) == 0,
                      "empty embedding bank returns 0")
+
+        // Stricter top-1 + top-3 consensus matching:
+        // A genuine multi-angle user matches multiple templates in their pose cluster strongly,
+        // while a lookalike with a single lucky outlier spike is rejected by top-3 consensus.
+        let poseClusterBank: [[Float]] = [
+            NotchFaceUnlockMath.l2Normalize([0.92, 0.39, 0.0]),
+            NotchFaceUnlockMath.l2Normalize([0.90, 0.43, 0.0]),
+            NotchFaceUnlockMath.l2Normalize([0.88, 0.47, 0.0]),
+            NotchFaceUnlockMath.l2Normalize([0.20, 0.98, 0.0]),
+            NotchFaceUnlockMath.l2Normalize([0.0, 0.25, 0.97]),
+        ]
+        let genuineProbe = NotchFaceUnlockMath.l2Normalize([0.91, 0.41, 0.0])
+        let genuineEval = NotchFaceUnlockMath.evaluateMatch(
+            embedding: genuineProbe,
+            bank: poseClusterBank,
+            threshold: NotchFaceUnlockMode.liveness.similarityThreshold,
+            consensusThreshold: NotchFaceUnlockMode.liveness.consensusThreshold
+        )
+        suite.expect(genuineEval.matched && genuineEval.bestScore > 0.99 && genuineEval.topKMean > 0.99,
+                     "enrolled user matching a pose cluster clears both primary and top-3 consensus thresholds")
+
+        // Lookalike spikes against 1 outlier template (~0.60) but scores weakly (~0.20) on all others.
+        let outlierBank: [[Float]] = [
+            NotchFaceUnlockMath.l2Normalize([0.60, 0.80, 0.0]),
+            NotchFaceUnlockMath.l2Normalize([0.20, 0.0, 0.98]),
+            NotchFaceUnlockMath.l2Normalize([0.15, 0.0, 0.99]),
+            NotchFaceUnlockMath.l2Normalize([0.10, 0.0, 0.995]),
+        ]
+        let lookalikeProbe: [Float] = [1.0, 0.0, 0.0]
+        let lookalikeEval = NotchFaceUnlockMath.evaluateMatch(
+            embedding: lookalikeProbe,
+            bank: outlierBank,
+            threshold: NotchFaceUnlockMode.fast.similarityThreshold,
+            consensusThreshold: NotchFaceUnlockMode.fast.consensusThreshold
+        )
+        suite.expect(!lookalikeEval.matched && lookalikeEval.bestScore >= 0.59 && lookalikeEval.topKMean < 0.40,
+                     "a single-template lookalike spike is rejected when top-3 template consensus fails")
+
+        // Small bank (<3 templates) still evaluates cleanly.
+        let singleTemplateEval = NotchFaceUnlockMath.evaluateMatch(
+            embedding: [1, 0, 0],
+            bank: [[1, 0, 0]],
+            threshold: 0.55,
+            consensusThreshold: 0.50
+        )
+        suite.expect(singleTemplateEval.matched, "small embedding banks evaluate cleanly with available templates")
     }
 
     private static func similarityTransformContracts(_ suite: TestSuite) {
@@ -218,79 +264,89 @@ enum NotchFaceUnlockTests {
                         modelID: "FaceTime HD Camera (Built-in)", localizedName: "FaceTime HD Camera", manufacturer: "Apple Inc."),
                      "hardware camera guard rejects virtual webcams and allows physical Apple cameras")
 
-        // MiniFASNetV2 2.7x crop stays cleanly clamped inside frame bounds.
-        let crop = NotchFaceUnlockMath.antiSpoofCropRect(
-            normalizedFaceBox: CGRect(x: 0.35, y: 0.30, width: 0.30, height: 0.35),
-            imageWidth: 640, imageHeight: 480
-        )
-        suite.expect(crop.minX >= 0 && crop.minY >= 0 && crop.maxX <= 640 && crop.maxY <= 480
-                     && crop.width > 192 && crop.height > 168,
-                     "MiniFASNetV2 2.7x crop expands around the face while clamping inside the frame")
+        // Dark-room white fill light tracker: ignores startup black warmup frames,
+        // stays off in lit rooms or when disabled, activates after 2 dark frames,
+        // and stays steadily lit even after its own illumination raises room luma.
+        var fill = NotchFaceUnlockDarkRoomFillTracker()
+        suite.expect(!fill.update(rawLuma: 0.0, elapsed: 0.05, enabled: true)
+                     && !fill.update(rawLuma: 0.0, elapsed: 0.12, enabled: true),
+                     "dark-room fill light ignores initial camera ISP warmup frames")
+        suite.expect(!fill.update(rawLuma: 0.45, elapsed: 0.25, enabled: true)
+                     && !fill.update(rawLuma: 0.52, elapsed: 0.30, enabled: true),
+                     "dark-room fill light stays off in normal/well-lit rooms")
+        suite.expect(!fill.update(rawLuma: 0.10, elapsed: 0.25, enabled: false)
+                     && !fill.update(rawLuma: 0.08, elapsed: 0.30, enabled: false),
+                     "dark-room fill light never activates when user toggle is off")
+        suite.expect(!fill.update(rawLuma: 0.12, elapsed: 0.25, enabled: true)
+                     && fill.update(rawLuma: 0.11, elapsed: 0.30, enabled: true)
+                     && fill.isLit,
+                     "dark-room fill light activates after consecutive dark frames post-warmup")
+        suite.expect(fill.update(rawLuma: 0.65, elapsed: 0.40, enabled: true) && fill.isLit,
+                     "dark-room fill light stays steady without flickering once its own light brightens the frame")
+        fill.reset()
+        suite.expect(!fill.isLit && fill.consecutiveDarkFrames == 0,
+                     "resetting dark-room fill tracker turns the light off cleanly")
 
-        // Photometric 3D reflection: real 3D face reflects randomized cyan pulse more on nose/cheeks than distant background.
-        let baseline = NotchFaceUnlockPhotometricSample(
-            nose: (0.40, 0.35, 0.32),
-            leftCheek: (0.38, 0.33, 0.30),
-            rightCheek: (0.38, 0.33, 0.30),
-            background: (0.20, 0.20, 0.20)
-        )
-        let realFlashed = NotchFaceUnlockPhotometricSample(
-            nose: (0.40, 0.41, 0.42),
-            leftCheek: (0.38, 0.37, 0.38),
-            rightCheek: (0.38, 0.37, 0.37),
-            background: (0.20, 0.205, 0.205)
-        )
-        let realEval = NotchFaceUnlockPhotometricMath.evaluate(
-            baseline: baseline, flashed: realFlashed, hue: .cyan, ambientLuma: 0.35
-        )
-        suite.expect(realEval.passed && realEval.score > 0.02,
-                     "a real 3D face reflecting the randomized cyan screen pulse passes photometric verification")
-
-        // Flat OLED phone screen replay: self-lit screen shows almost no shift along randomized hue.
-        let oledReplay = NotchFaceUnlockPhotometricSample(
-            nose: (0.401, 0.351, 0.321),
-            leftCheek: (0.381, 0.331, 0.301),
-            rightCheek: (0.381, 0.331, 0.301),
-            background: (0.201, 0.201, 0.201)
-        )
-        let oledEval = NotchFaceUnlockPhotometricMath.evaluate(
-            baseline: baseline, flashed: oledReplay, hue: .cyan, ambientLuma: 0.35
-        )
-        suite.expect(!oledEval.passed,
-                     "a flat self-lit phone screen with no correlated chromatic reflection is rejected")
-
-        // Flat glossy plane reflecting uniformly across both face and printed background is rejected.
-        let flatGlare = NotchFaceUnlockPhotometricSample(
-            nose: (0.40, 0.39, 0.39),
-            leftCheek: (0.38, 0.37, 0.37),
-            rightCheek: (0.38, 0.37, 0.37),
-            background: (0.20, 0.24, 0.24)
-        )
-        let glareEval = NotchFaceUnlockPhotometricMath.evaluate(
-            baseline: baseline, flashed: flatGlare, hue: .cyan, ambientLuma: 0.35
-        )
-        suite.expect(!glareEval.passed,
-                     "uniform planar reflection across face and background on a flat surface is rejected")
-
-        // Wrong color response (e.g. pre-recorded amber flash during randomized cyan challenge) fails.
-        let wrongColorEval = NotchFaceUnlockPhotometricMath.evaluate(
-            baseline: baseline, flashed: realFlashed, hue: .amber, ambientLuma: 0.35
-        )
-        suite.expect(!wrongColorEval.passed,
-                     "reflection that does not match the randomized screen-flash hue is rejected")
+        // Strict full eye-blink tracker (open -> both eyes closed -> both eyes reopened):
+        var blink = NotchFaceUnlockBlinkTracker()
+        let c = CGPoint(x: 0.5, y: 0.5)
+        suite.expect(!blink.update(leftEAR: 0.30, rightEAR: 0.30, faceCenter: c)
+                     && !blink.update(leftEAR: 0.30, rightEAR: 0.30, faceCenter: c)
+                     && blink.phase == .awaitingBlinkClosure,
+                     "two open-eye frames establish blink baseline")
+        // Still photo wobbling slightly (EAR stays near baseline) never completes.
+        for _ in 0..<8 {
+            suite.expect(!blink.update(leftEAR: 0.27, rightEAR: 0.28, faceCenter: CGPoint(x: 0.51, y: 0.50)),
+                         "a still photo with slight hand wobble never passes eye-blink liveness")
+        }
+        // Single-eye noise without both eyes closing never passes.
+        suite.expect(!blink.update(leftEAR: 0.14, rightEAR: 0.29, faceCenter: c)
+                     && blink.phase == .awaitingBlinkClosure,
+                     "single-eye landmark jitter does not trigger blink closure")
+        // Real both-eyes blink (closed -> reopened) completes cleanly!
+        suite.expect(!blink.update(leftEAR: 0.10, rightEAR: 0.11, faceCenter: c)
+                     && blink.phase == .awaitingReopen,
+                     "closing both eyes advances blink tracker to awaitingReopen")
+        suite.expect(blink.update(leftEAR: 0.29, rightEAR: 0.28, faceCenter: c)
+                     && blink.hasCompletedBlink,
+                     "reopening both eyes completes strict eye-blink liveness")
     }
 
     private static func modeContracts(_ suite: TestSuite) {
-        suite.expect(NotchFaceUnlockMode.allCases == [.fast, .balanced, .liveness],
-                     "Face Unlock offers three ordered tiers: Fast, Balanced, and Liveness")
-        suite.expect(!NotchFaceUnlockMode.fast.usesScreenFlash && !NotchFaceUnlockMode.fast.requiresLiveness
-                     && NotchFaceUnlockMode.balanced.usesScreenFlash && !NotchFaceUnlockMode.balanced.requiresLiveness
-                     && NotchFaceUnlockMode.liveness.usesScreenFlash && NotchFaceUnlockMode.liveness.requiresLiveness,
-                     "each protection tier layers strictly stronger defenses from Fast to Balanced to Liveness")
-        suite.expect(NotchFaceUnlockMode.fast.passiveSpoofThreshold < NotchFaceUnlockMode.balanced.passiveSpoofThreshold
-                     && NotchFaceUnlockMode.fast.scanTimeout < NotchFaceUnlockMode.balanced.scanTimeout
-                     && NotchFaceUnlockMode.balanced.scanTimeout < NotchFaceUnlockMode.liveness.scanTimeout,
-                     "Fast, Balanced, and Liveness scale spoof strictness and scan windows monotonically")
+        suite.expect(NotchFaceUnlockMode.allCases == [.fast, .liveness],
+                     "Face Unlock offers two ordered tiers: Fast and Liveness")
+        suite.expect(!NotchFaceUnlockMode.fast.requiresLiveness && NotchFaceUnlockMode.liveness.requiresLiveness,
+                     "Fast matches immediately and Liveness requires a complete eye blink")
+        suite.expect(NotchFaceUnlockMode.fast.similarityThreshold >= 0.55
+                     && NotchFaceUnlockMode.liveness.similarityThreshold >= NotchFaceUnlockMode.fast.similarityThreshold
+                     && NotchFaceUnlockMode.fast.consensusThreshold >= 0.50
+                     && NotchFaceUnlockMode.liveness.consensusThreshold >= NotchFaceUnlockMode.fast.consensusThreshold,
+                     "SFace thresholds enforce stricter lookalike rejection with top-K consensus")
+        suite.expect(NotchFaceUnlockMode.fast.scanTimeout < NotchFaceUnlockMode.liveness.scanTimeout,
+                     "Liveness grants a longer scan window than Fast")
+
+        // Auto-retry & dark-room fill light preferences:
+        let prefSuiteName = "com.vorssaint.tests.face-prefs-\(UUID().uuidString)"
+        if let prefDefaults = UserDefaults(suiteName: prefSuiteName) {
+            defer { prefDefaults.removePersistentDomain(forName: prefSuiteName) }
+            suite.expect(NotchFaceUnlockSupport.autoRetries(in: prefDefaults) == 1,
+                         "auto-retry defaults to 1 retry")
+            prefDefaults.set(3, forKey: DefaultsKey.notchFaceUnlockAutoRetries)
+            suite.expect(NotchFaceUnlockSupport.autoRetries(in: prefDefaults) == 3,
+                         "auto-retry respects slider value 3")
+            prefDefaults.set(9, forKey: DefaultsKey.notchFaceUnlockAutoRetries)
+            suite.expect(NotchFaceUnlockSupport.autoRetries(in: prefDefaults) == 3,
+                         "auto-retry clamps values above 3")
+            prefDefaults.set(-2, forKey: DefaultsKey.notchFaceUnlockAutoRetries)
+            suite.expect(NotchFaceUnlockSupport.autoRetries(in: prefDefaults) == 0,
+                         "auto-retry clamps negative values to 0")
+
+            suite.expect(!NotchFaceUnlockSupport.darkRoomFillLightEnabled(in: prefDefaults),
+                         "dark-room white screen light defaults to off")
+            prefDefaults.set(true, forKey: DefaultsKey.notchFaceUnlockDarkRoomFillLight)
+            suite.expect(NotchFaceUnlockSupport.darkRoomFillLightEnabled(in: prefDefaults),
+                         "dark-room white screen light respects user toggle")
+        }
     }
 }
 

@@ -14,8 +14,10 @@ struct NotchFaceUnlockSettingsCard: View {
     @AppStorage(DefaultsKey.notchFaceUnlockEnabled) private var enabled = false
     @AppStorage(DefaultsKey.notchFaceUnlockMode) private var modeRaw = NotchFaceUnlockMode.fast.rawValue
     @AppStorage(DefaultsKey.notchFaceUnlockAutoScan) private var autoScan = true
+    @AppStorage(DefaultsKey.notchFaceUnlockAutoRetries) private var autoRetries = 1
     @AppStorage(DefaultsKey.notchFaceUnlockWarningAcknowledged) private var warningAcknowledged = false
     @AppStorage(DefaultsKey.notchFaceUnlockAllowExternalCameras) private var allowExternalCameras = false
+    @AppStorage(DefaultsKey.notchFaceUnlockDarkRoomFillLight) private var darkRoomFillLight = false
     @ObservedObject private var service = NotchFaceUnlockService.shared
     @State private var showEnrollSheet = false
     @State private var showFirstTimeWarning = false
@@ -74,7 +76,7 @@ struct NotchFaceUnlockSettingsCard: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.orange)
                         .padding(.top, 1)
-                    Text("Convenience feature only — uses your Mac's 2D camera, not hardware Secure Enclave or TrueDepth Face ID. Even with 3D screen-flash or liveness enabled, never rely on webcam unlock on shared or high-security Macs. Your login password is stored locally in macOS Keychain (never synced to iCloud) and entered only while locked.")
+                    Text("Convenience feature only — uses your Mac's 2D camera, not hardware Secure Enclave or TrueDepth Face ID. Even with blink liveness enabled, never rely on webcam unlock on shared or high-security Macs. Your login password is stored locally in macOS Keychain (never synced to iCloud) and entered only while locked.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -90,7 +92,7 @@ struct NotchFaceUnlockSettingsCard: View {
                 if enabled {
                     Divider()
 
-                    // 3-tier Protection Mode Selector with clear per-tier detection breakdown
+                    // 2-tier Protection Mode Selector with clear per-tier detection breakdown
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("Protection Level")
@@ -103,7 +105,7 @@ struct NotchFaceUnlockSettingsCard: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.segmented)
-                            .frame(maxWidth: 270)
+                            .frame(maxWidth: 210)
                         }
 
                         // Detailed explanation card for the selected tier
@@ -167,6 +169,61 @@ struct NotchFaceUnlockSettingsCard: View {
                             .toggleStyle(.switch)
                     }
 
+                    // Dark-room bright white screen light toggle (applies to both Fast & Liveness)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Dark-room screen light")
+                                .font(.subheadline.weight(.medium))
+                            Text("Lights up your screen in bright white during scans in very dark rooms so your face and eyes stay visible. Works in both Fast and Liveness modes; keep off if you prefer no screen brightening.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $darkRoomFillLight)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+
+                    // Auto-retry slider (Off, 1, 2, 3)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Auto-retry on failure")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Automatically scans again if face recognition misses.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(autoRetries == 0 ? "Off" : (autoRetries == 1 ? "1 retry" : "\(autoRetries) retries"))
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(autoRetries == 0 ? Color.secondary : Color.accentColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background((autoRetries == 0 ? Color.primary.opacity(0.06) : Color.accentColor.opacity(0.14)),
+                                            in: Capsule())
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(min(3, max(0, autoRetries))) },
+                                set: { autoRetries = Int($0.rounded()) }
+                            ),
+                            in: 0...3,
+                            step: 1
+                        )
+                        HStack {
+                            Text("Off")
+                            Spacer()
+                            Text("1")
+                            Spacer()
+                            Text("2")
+                            Spacer()
+                            Text("3")
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                    }
+
                     // Physical camera hardware binding
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -190,11 +247,9 @@ struct NotchFaceUnlockSettingsCard: View {
                     // Status & permission checklist
                     VStack(alignment: .leading, spacing: 8) {
                         statusRow(
-                            title: "On-Device AI Models",
+                            title: "Face Model",
                             ok: service.modelAvailable,
-                            okText: service.antiSpoofModelAvailable
-                                ? "SFace + Anti-Spoof Ready (Neural Engine)"
-                                : "SFace Ready (Neural Engine)",
+                            okText: "SFace Ready (Neural Engine)",
                             missingText: "Model Missing"
                         )
                         statusRow(
@@ -363,7 +418,6 @@ struct NotchFaceUnlockSettingsCard: View {
     private func tierIcon(for tier: NotchFaceUnlockMode) -> String {
         switch tier {
         case .fast: return "bolt.fill"
-        case .balanced: return "sparkles"
         case .liveness: return "eye.fill"
         }
     }
@@ -371,7 +425,6 @@ struct NotchFaceUnlockSettingsCard: View {
     private func tierTint(for tier: NotchFaceUnlockMode) -> Color {
         switch tier {
         case .fast: return .blue
-        case .balanced: return Color(red: 0.18, green: 0.80, blue: 0.56)
         case .liveness: return .purple
         }
     }
@@ -439,7 +492,7 @@ private struct NotchFaceUnlockSecurityWarningSheet: View {
                     icon: "shield.lefthalf.filled",
                     tint: .blue,
                     title: "Protection Tiers & Real-World Limits",
-                    body: "Balanced (3D screen-light reflection) and Liveness (blink/head turn) significantly raise protection against photos, phone screens, and virtual cameras, but no software-only webcam check matches Touch ID against a determined attacker."
+                    body: "Liveness mode (full eye blink) plus hardware camera lock significantly raises protection against still photos, phone screens, and virtual cameras, but no software-only webcam check matches Touch ID against a determined attacker."
                 )
                 warningItem(
                     icon: "key.fill",

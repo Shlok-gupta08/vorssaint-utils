@@ -7,9 +7,9 @@ import SwiftUI
 /// lock screen's level-400 overlay Space.
 ///
 /// Smoothly pops downward out of the camera notch into a continuous rounded
-/// black square (`~184×178pt`), animates the glowing emerald Face ID glyph
-/// while scanning, morphs into a crisp drawn green checkmark tick on match,
-/// or performs a subtle iOS horizontal shake on failure before retracting.
+/// black square (`~184×178pt`), pulses the Face ID glyph smoothly larger and
+/// smaller while scanning, morphs into a crisp drawn green checkmark tick on
+/// match, or performs a subtle iOS horizontal shake on failure before retracting.
 struct NotchFaceUnlockOverlayView: View {
     @ObservedObject var model: NotchLockScreenModel
     let geometry: NotchGeometry
@@ -73,8 +73,8 @@ struct NotchFaceUnlockOverlayView: View {
                             LinearGradient(
                                 colors: [
                                     .white.opacity(expanded ? 0.14 : 0.0),
-                                    (isFailed ? faceIDError : faceIDGreen).opacity(expanded ? 0.22 : 0.0),
-                                    .white.opacity(expanded ? 0.06 : 0.0),
+                                    (isFailed ? faceIDError : Color.white).opacity(expanded ? (isFailed ? 0.24 : 0.08) : 0.0),
+                                    .white.opacity(expanded ? 0.05 : 0.0),
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -124,7 +124,7 @@ struct NotchFaceUnlockOverlayView: View {
                             LinearGradient(
                                 colors: [
                                     .white.opacity(expanded ? 0.16 : 0.08),
-                                    (isFailed ? faceIDError : faceIDGreen).opacity(expanded ? 0.28 : 0.0),
+                                    (isFailed ? faceIDError : Color.white).opacity(expanded ? (isFailed ? 0.26 : 0.08) : 0.04),
                                     .white.opacity(expanded ? 0.06 : 0.04),
                                 ],
                                 startPoint: .top,
@@ -176,23 +176,6 @@ struct NotchFaceUnlockOverlayView: View {
         let accent = isFailed ? faceIDError : faceIDGreen
         VStack(spacing: 11) {
             ZStack {
-                // Soft emerald/coral ambient bloom behind the Face ID glyph.
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                accent.opacity(isMatched ? 0.36 : 0.22),
-                                accent.opacity(0.0),
-                            ],
-                            center: .center,
-                            startRadius: 4,
-                            endRadius: 52
-                        )
-                    )
-                    .frame(width: 96, height: 96)
-                    .scaleEffect(isMatched ? 1.18 : 1.0)
-                    .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: isMatched)
-
                 if isMatched {
                     // Iconic iOS Dynamic Island circular green checkmark tick morph.
                     ZStack {
@@ -208,50 +191,26 @@ struct NotchFaceUnlockOverlayView: View {
                             )
                             .frame(width: 30, height: 24)
                     }
-                    .shadow(color: faceIDGreen.opacity(0.55), radius: 10)
                     .transition(
                         reduceMotion
                         ? .opacity
                         : .scale(scale: 0.65).combined(with: .opacity)
                     )
                 } else {
-                    // Animated iOS Face ID rounded brackets + expressive face scan.
+                    // Clean centered Face ID glyph with smooth grow/shrink pulse.
                     TimelineView(.animation(paused: reduceMotion || isFailed)) { context in
                         let t = context.date.timeIntervalSinceReferenceDate
-                        let lookX: CGFloat = (reduceMotion || isFailed) ? 0 : CGFloat(sin(t * 3.1)) * 2.6
-                        let lookY: CGFloat = (reduceMotion || isFailed) ? 0 : CGFloat(cos(t * 2.2)) * 1.6
-                        let breathe: CGFloat = (reduceMotion || isFailed) ? 1.0 : 1.0 + CGFloat(sin(t * 3.8)) * 0.032
-                        let sweepAngle = (reduceMotion || isFailed) ? 0.0 : (t * 210).truncatingRemainder(dividingBy: 360)
+                        let pulse: CGFloat = (reduceMotion || isFailed)
+                            ? 1.0
+                            : 0.99 + CGFloat(sin(t * 4.4)) * 0.11
 
-                        ZStack {
-                            // Subtle luminous scanning sweep ring around the brackets.
-                            if !isFailed {
-                                Circle()
-                                    .strokeBorder(
-                                        AngularGradient(
-                                            gradient: Gradient(stops: [
-                                                .init(color: accent.opacity(0.0), location: 0.0),
-                                                .init(color: accent.opacity(0.45), location: 0.25),
-                                                .init(color: accent.opacity(0.0), location: 0.55),
-                                            ]),
-                                            center: .center,
-                                            angle: .degrees(sweepAngle)
-                                        ),
-                                        lineWidth: 2.2
-                                    )
-                                    .frame(width: 74, height: 74)
-                                    .opacity(0.85)
-                            }
-
-                            FaceIDGlyphShape(lookX: lookX, lookY: lookY)
-                                .stroke(
-                                    accent,
-                                    style: StrokeStyle(lineWidth: 3.6, lineCap: .round, lineJoin: .round)
-                                )
-                                .frame(width: 56, height: 56)
-                                .scaleEffect(breathe)
-                                .shadow(color: accent.opacity(0.42), radius: 8)
-                        }
+                        FaceIDGlyphShape()
+                            .stroke(
+                                accent,
+                                style: StrokeStyle(lineWidth: 3.6, lineCap: .round, lineJoin: .round)
+                            )
+                            .frame(width: 56, height: 56)
+                            .scaleEffect(pulse)
                     }
                     .transition(
                         reduceMotion
@@ -277,7 +236,7 @@ struct NotchFaceUnlockOverlayView: View {
         case .idle:
             return ""
         case .scanning(let livenessPrompt):
-            return livenessPrompt ? "Blink or move" : "Face ID"
+            return livenessPrompt ? "Blink to unlock" : "Face ID"
         case .matched:
             return "Unlocked"
         case .failed(let reason):
@@ -293,19 +252,8 @@ struct NotchFaceUnlockOverlayView: View {
 }
 
 /// Custom vector iOS Face ID icon: 4 continuous rounded corner brackets plus
-/// eyes, nose bridge, and smile arc that gently track while scanning.
+/// centered eyes, nose bridge, and smile arc.
 private struct FaceIDGlyphShape: Shape {
-    var lookX: CGFloat
-    var lookY: CGFloat
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(lookX, lookY) }
-        set {
-            lookX = newValue.first
-            lookY = newValue.second
-        }
-    }
-
     func path(in rect: CGRect) -> Path {
         let w = rect.width
         let h = rect.height
@@ -338,21 +286,21 @@ private struct FaceIDGlyphShape: Shape {
         p.addLine(to: CGPoint(x: 0, y: h - arm))
 
         // Left eye
-        let leftEyeX = w * 0.34 + lookX
-        let eyeTop = h * 0.31 + lookY
-        let eyeBottom = h * 0.42 + lookY
+        let leftEyeX = w * 0.34
+        let eyeTop = h * 0.31
+        let eyeBottom = h * 0.42
         p.move(to: CGPoint(x: leftEyeX, y: eyeTop))
         p.addLine(to: CGPoint(x: leftEyeX, y: eyeBottom))
 
         // Right eye
-        let rightEyeX = w * 0.66 + lookX
+        let rightEyeX = w * 0.66
         p.move(to: CGPoint(x: rightEyeX, y: eyeTop))
         p.addLine(to: CGPoint(x: rightEyeX, y: eyeBottom))
 
         // Nose bridge with soft hook
-        let noseX = w * 0.51 + lookX * 1.15
-        let noseTop = h * 0.32 + lookY
-        let noseBottom = h * 0.57 + lookY
+        let noseX = w * 0.51
+        let noseTop = h * 0.32
+        let noseBottom = h * 0.57
         p.move(to: CGPoint(x: noseX, y: noseTop))
         p.addLine(to: CGPoint(x: noseX, y: noseBottom - h * 0.05))
         p.addQuadCurve(
@@ -361,13 +309,13 @@ private struct FaceIDGlyphShape: Shape {
         )
 
         // Gentle smile arc
-        let smileY = h * 0.69 + lookY * 0.85
-        let smileLeft = w * 0.33 + lookX * 0.8
-        let smileRight = w * 0.67 + lookX * 0.8
+        let smileY = h * 0.69
+        let smileLeft = w * 0.33
+        let smileRight = w * 0.67
         p.move(to: CGPoint(x: smileLeft, y: smileY))
         p.addQuadCurve(
             to: CGPoint(x: smileRight, y: smileY),
-            control: CGPoint(x: w * 0.5 + lookX * 0.8, y: smileY + h * 0.14)
+            control: CGPoint(x: w * 0.5, y: smileY + h * 0.14)
         )
 
         return p
@@ -385,29 +333,13 @@ private struct FaceIDCheckmarkShape: Shape {
     }
 }
 
-/// Soft upper-screen chromatic shimmer used by Balanced & Liveness Face ID
-/// to cast a brief, randomized color pulse onto the user's face and verify 3D
-/// nose/cheek reflection against a flat photo or phone screen.
-struct NotchFaceUnlockFlashOverlayView: View {
-    let flash: NotchFaceUnlockFlashState
-
+/// Optional full-display bright white fill light for very dark rooms so the
+/// webcam can clearly see your face (and eye blinks in Liveness mode).
+struct NotchFaceUnlockFillLightOverlayView: View {
     var body: some View {
-        let rgb = flash.hue.rgb
-        let tint = Color(red: rgb.r, green: rgb.g, blue: rgb.b)
-        GeometryReader { proxy in
-            RadialGradient(
-                gradient: Gradient(stops: [
-                    .init(color: tint.opacity(flash.opacity), location: 0.0),
-                    .init(color: tint.opacity(flash.opacity * 0.80), location: 0.44),
-                    .init(color: tint.opacity(flash.opacity * 0.28), location: 0.78),
-                    .init(color: tint.opacity(0.0), location: 1.0),
-                ]),
-                center: UnitPoint(x: 0.5, y: 0.16),
-                startRadius: 24,
-                endRadius: max(proxy.size.width, proxy.size.height) * 0.72
-            )
+        Color.white
+            .opacity(0.95)
             .ignoresSafeArea()
-        }
-        .allowsHitTesting(false)
+            .allowsHitTesting(false)
     }
 }

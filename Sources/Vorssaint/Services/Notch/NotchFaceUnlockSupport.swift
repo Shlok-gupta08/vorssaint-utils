@@ -10,7 +10,6 @@ import Security
 /// Recognition speed vs anti-spoofing trade-off for convenience Face Unlock.
 enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     case fast
-    case balanced
     case liveness
 
     var id: String { rawValue }
@@ -18,7 +17,6 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .fast: return "Fast"
-        case .balanced: return "Balanced"
         case .liveness: return "Liveness"
         }
     }
@@ -26,9 +24,8 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     /// Relative speed vs security summary (no raw timings).
     var tierSummary: String {
         switch self {
-        case .fast: return "Fastest · Basic convenience"
-        case .balanced: return "More secure · Slightly slower"
-        case .liveness: return "Most secure · Slowest"
+        case .fast: return "Fastest · Convenience"
+        case .liveness: return "Most secure · Anti-photo"
         }
     }
 
@@ -36,11 +33,9 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .fast:
-            return "Matches your face right away using passive AI screen/photo spoof filtering and hardware camera lock (blocking virtual cameras). Quickest unlock, lowest spoof protection."
-        case .balanced:
-            return "No blinking or movement required. Briefly flashes a subtle, randomized color light from your screen and checks how it reflects across your nose, cheeks, and room background to tell a real 3D face apart from a flat photo or phone screen, paired with passive AI spoof filtering."
+            return "Matches your face right away with built-in hardware camera lock (blocking virtual cameras) and stricter multi-template similarity. Quickest unlock at arm's length — does not check for photos or screens."
         case .liveness:
-            return "Combines passive AI spoof filtering, randomized 3D screen-light reflection, and an active natural eye blink or gentle head turn check before unlocking. Strongest protection against photos and video replays."
+            return "Requires a real, complete eye blink (open → closed → open) on both eyes while matching your face with stricter multi-template similarity and hardware camera lock. Stops still photos on paper or phone screens in any lighting."
         }
     }
 
@@ -50,53 +45,41 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
         case .fast:
             return [
                 "Physical hardware camera lock (blocks OBS & virtual webcams)",
-                "Passive AI print & screen recapture filter",
-            ]
-        case .balanced:
-            return [
-                "Physical hardware camera lock (blocks OBS & virtual webcams)",
-                "Passive AI print & screen recapture filter",
-                "Randomized 3D screen-light reflection check (no action needed)",
+                "Stricter multi-template SFace matching against lookalikes",
+                "Fastest arm's-length recognition with zero extra steps",
             ]
         case .liveness:
             return [
                 "Physical hardware camera lock (blocks OBS & virtual webcams)",
-                "Passive AI print & screen recapture filter",
-                "Randomized 3D screen-light reflection check",
-                "Active natural blink or subtle head-turn verification",
+                "Stricter multi-template SFace matching against lookalikes",
+                "Requires a real full eye blink (open → closed → open) on both eyes",
+                "Still photos on paper or phones cannot pass — works in any lighting",
             ]
         }
     }
 
-    /// Cosine similarity threshold against the enrolled SFace embedding bank.
-    /// OpenCV Zoo's official SFace cosine threshold is 0.363; 0.48–0.50 provides
-    /// strong rejection of non-enrolled faces while remaining reliable in medium light.
+    /// Primary cosine similarity threshold against the enrolled SFace embedding bank.
+    /// OpenCV Zoo's official SFace cosine threshold is 0.363; 0.55–0.57 paired with
+    /// top-3 consensus strongly rejects similar-looking impostors while preserving
+    /// fast multi-angle matching for the enrolled user (typically 0.62–0.85).
     var similarityThreshold: Float {
         switch self {
-        case .fast: return 0.48
-        case .balanced: return 0.50
-        case .liveness: return 0.50
+        case .fast: return 0.55
+        case .liveness: return 0.57
         }
     }
 
-    /// Minimum MiniFASNetV2 real-face probability (`0...1`) required to pass passive PAD.
-    var passiveSpoofThreshold: Float {
+    /// Minimum mean similarity across the top-K matching enrolled templates.
+    /// Rejects single-template lucky spikes from lookalikes without hurting
+    /// genuine multi-angle recognition (each enrolled pose stores normal + dim variants).
+    var consensusThreshold: Float {
         switch self {
-        case .fast: return 0.38
-        case .balanced: return 0.52
+        case .fast: return 0.50
         case .liveness: return 0.52
         }
     }
 
-    /// Whether this tier performs the randomized chromatic screen-flash 3D check.
-    var usesScreenFlash: Bool {
-        switch self {
-        case .fast: return false
-        case .balanced, .liveness: return true
-        }
-    }
-
-    /// Whether this tier requires an active blink or head movement.
+    /// Whether this tier requires an active full eye blink.
     var requiresLiveness: Bool {
         self == .liveness
     }
@@ -105,7 +88,6 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     var requiredConsecutiveMatches: Int {
         switch self {
         case .fast: return 2
-        case .balanced: return 2
         case .liveness: return 2
         }
     }
@@ -114,59 +96,8 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     var scanTimeout: TimeInterval {
         switch self {
         case .fast: return 4.2
-        case .balanced: return 5.2
         case .liveness: return 6.4
         }
-    }
-}
-
-/// Randomized chromatic hue used by the Balanced & Liveness screen-flash 3D check.
-enum NotchFaceUnlockFlashHue: CaseIterable, Equatable {
-    case cyan
-    case magenta
-    case amber
-
-    /// Linear RGB triple (`0...1`) displayed in the soft upper-screen pulse.
-    var rgb: (r: Double, g: Double, b: Double) {
-        switch self {
-        case .cyan: return (0.16, 0.92, 1.00)
-        case .magenta: return (1.00, 0.22, 0.84)
-        case .amber: return (1.00, 0.74, 0.14)
-        }
-    }
-
-    /// Signed chromatic projection for this hue: positive when a reflected pixel
-    /// shifts toward this exact randomized color rather than neutral exposure change.
-    func chromaticProjection(dr: Float, dg: Float, db: Float) -> Float {
-        switch self {
-        case .cyan:
-            return (dg + db) * 0.5 - dr
-        case .magenta:
-            return (dr + db) * 0.5 - dg
-        case .amber:
-            return (dr + dg) * 0.5 - db
-        }
-    }
-}
-
-/// Active screen-flash presentation state shared between the vision pipeline and UI.
-struct NotchFaceUnlockFlashState: Equatable {
-    let hue: NotchFaceUnlockFlashHue
-    let opacity: Double
-}
-
-/// Mean linear RGB (`0...1`) sampled in four regions of a raw webcam frame.
-struct NotchFaceUnlockPhotometricSample: Equatable {
-    let nose: (r: Float, g: Float, b: Float)
-    let leftCheek: (r: Float, g: Float, b: Float)
-    let rightCheek: (r: Float, g: Float, b: Float)
-    let background: (r: Float, g: Float, b: Float)
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.nose.r == rhs.nose.r && lhs.nose.g == rhs.nose.g && lhs.nose.b == rhs.nose.b
-            && lhs.leftCheek.r == rhs.leftCheek.r && lhs.leftCheek.g == rhs.leftCheek.g && lhs.leftCheek.b == rhs.leftCheek.b
-            && lhs.rightCheek.r == rhs.rightCheek.r && lhs.rightCheek.g == rhs.rightCheek.g && lhs.rightCheek.b == rhs.rightCheek.b
-            && lhs.background.r == rhs.background.r && lhs.background.g == rhs.background.g && lhs.background.b == rhs.background.b
     }
 }
 
@@ -185,67 +116,45 @@ enum NotchFaceUnlockCameraGuard {
     }
 }
 
-/// Pure photometric 3D reflection evaluation for randomized screen-flash anti-spoofing.
-enum NotchFaceUnlockPhotometricMath {
-    /// Scales flash opacity gently by ambient room brightness so it stays comfortable
-    /// in a dark room while producing a measurable tint in normal office lighting.
-    static func adaptiveOpacity(for ambientLuma: Float) -> Double {
-        let clamped = max(0, min(1, Double(ambientLuma)))
-        return 0.38 + clamped * 0.24
+/// Hysteretic tracker that activates a steady full-screen white fill light only
+/// when a scan is genuinely running in a very dark room (ignoring initial webcam
+/// ISP black warmup frames and never flickering once lit).
+struct NotchFaceUnlockDarkRoomFillTracker: Equatable {
+    static let darkLumaThreshold: Float = 0.22
+    static let warmupDuration: TimeInterval = 0.20
+    static let requiredDarkFrames = 2
+
+    private(set) var isLit = false
+    private(set) var consecutiveDarkFrames = 0
+
+    mutating func reset() {
+        isLit = false
+        consecutiveDarkFrames = 0
     }
 
-    /// Evaluates whether a flashed frame shows genuine 3D chromatic reflection
-    /// along the randomized flash hue compared against the pre-flash baseline
-    /// and the distant room background.
-    static func evaluate(
-        baseline: NotchFaceUnlockPhotometricSample,
-        flashed: NotchFaceUnlockPhotometricSample,
-        hue: NotchFaceUnlockFlashHue,
-        ambientLuma: Float
-    ) -> (passed: Bool, score: Float) {
-        let noseShift = hue.chromaticProjection(
-            dr: flashed.nose.r - baseline.nose.r,
-            dg: flashed.nose.g - baseline.nose.g,
-            db: flashed.nose.b - baseline.nose.b
-        )
-        let leftShift = hue.chromaticProjection(
-            dr: flashed.leftCheek.r - baseline.leftCheek.r,
-            dg: flashed.leftCheek.g - baseline.leftCheek.g,
-            db: flashed.leftCheek.b - baseline.leftCheek.b
-        )
-        let rightShift = hue.chromaticProjection(
-            dr: flashed.rightCheek.r - baseline.rightCheek.r,
-            dg: flashed.rightCheek.g - baseline.rightCheek.g,
-            db: flashed.rightCheek.b - baseline.rightCheek.b
-        )
-        let bgShift = hue.chromaticProjection(
-            dr: flashed.background.r - baseline.background.r,
-            dg: flashed.background.g - baseline.background.g,
-            db: flashed.background.b - baseline.background.b
-        )
+    /// Updates state from the current frame's unboosted center luminance (`0...1`).
+    /// Returns `true` while the dark-room white screen fill should remain active.
+    @discardableResult
+    mutating func update(rawLuma: Float, elapsed: TimeInterval, enabled: Bool) -> Bool {
+        guard enabled else {
+            reset()
+            return false
+        }
+        // Once lit for this scan, stay steady until reset so the white screen's
+        // own illumination never causes on/off flickering.
+        if isLit { return true }
+        guard rawLuma.isFinite, elapsed >= Self.warmupDuration else { return false }
 
-        let faceShift = noseShift * 0.44 + (leftShift + rightShift) * 0.28
-        // Subtracting background shift cancels global auto-exposure/AWB drift
-        // AND catches flat screens where the displayed "background" lies on the
-        // same physical plane as the face.
-        let depthDifferential = faceShift - bgShift
-        // Real 3D noses/cheeks reflect slightly unevenly across angled surfaces
-        // compared to a uniform flat planar reflection.
-        let surfaceSpread = abs(noseShift - (leftShift + rightShift) * 0.5)
-            + abs(leftShift - rightShift) * 0.5
-
-        let score = depthDifferential + min(surfaceSpread, 0.03) * 0.25
-        // Required signal scales gently downward in brighter rooms where screen
-        // contribution is smaller relative to ambient illumination.
-        let requiredScore: Float = ambientLuma > 0.55 ? 0.0085 : 0.012
-        // By inverse-square falloff, a real 3D face near the display reflects
-        // substantially more screen tint than the distant room behind it.
-        let passesDepthRatio = bgShift <= 0.008 || faceShift >= bgShift * 1.45
-        let passed = faceShift > 0.0075
-            && depthDifferential > requiredScore * 0.72
-            && score >= requiredScore
-            && passesDepthRatio
-        return (passed, score)
+        if rawLuma < Self.darkLumaThreshold {
+            consecutiveDarkFrames += 1
+            if consecutiveDarkFrames >= Self.requiredDarkFrames {
+                isLit = true
+                return true
+            }
+        } else {
+            consecutiveDarkFrames = 0
+        }
+        return false
     }
 }
 
@@ -398,6 +307,49 @@ enum NotchFaceUnlockMath {
         return best > -1 ? best : 0
     }
 
+    /// Evaluates an embedding against the enrolled multi-angle bank using both
+    /// top-1 peak similarity AND top-K (`min(3, bank.count)`) consensus mean.
+    ///
+    /// Requiring multiple templates in the matching pose cluster to agree blocks
+    /// single-template lucky spikes from similar-looking people while keeping
+    /// sub-second multi-angle matching for the enrolled user.
+    static func evaluateMatch(
+        embedding: [Float],
+        bank: [[Float]],
+        threshold: Float,
+        consensusThreshold: Float
+    ) -> (matched: Bool, bestScore: Float, topKMean: Float) {
+        guard !embedding.isEmpty, !bank.isEmpty else { return (false, 0, 0) }
+        let normalized = l2Normalize(embedding)
+        var top1: Float = -1
+        var top2: Float = -1
+        var top3: Float = -1
+        for template in bank {
+            let score = cosineSimilarity(normalized, template)
+            if score > top1 {
+                top3 = top2
+                top2 = top1
+                top1 = score
+            } else if score > top2 {
+                top3 = top2
+                top2 = score
+            } else if score > top3 {
+                top3 = score
+            }
+        }
+        guard top1 > -1 else { return (false, 0, 0) }
+        let topKMean: Float
+        if bank.count >= 3, top3 > -1 {
+            topKMean = (top1 + top2 + top3) / 3.0
+        } else if bank.count == 2, top2 > -1 {
+            topKMean = (top1 + top2) * 0.5
+        } else {
+            topKMean = top1
+        }
+        let matched = top1 >= threshold && topKMean >= consensusThreshold
+        return (matched, top1, topKMean)
+    }
+
     /// Closed-form 2D similarity transform (uniform scale + rotation + translation,
     /// no shear or reflection) mapping `src` points to `dst` points in least squares.
     static func estimateSimilarityTransform(from src: [CGPoint], to dst: [CGPoint]) -> CGAffineTransform? {
@@ -483,32 +435,103 @@ enum NotchFaceUnlockMath {
         return (exposureEV, gamma)
     }
 
-    /// Rejects tiny distant background faces or clipped partial faces.
+    /// Rejects tiny distant background faces or clipped partial faces while
+    /// comfortably supporting arm's-length posture on wide-angle MacBook cameras.
     static func isValidFaceBoundingBox(_ box: CGRect) -> Bool {
         box.width.isFinite && box.height.isFinite
-            && box.width >= 0.11 && box.height >= 0.13
+            && box.width >= 0.075 && box.height >= 0.095
             && box.midX >= 0.08 && box.midX <= 0.92
             && box.midY >= 0.08 && box.midY <= 0.92
     }
+}
 
-    /// Computes the `2.7×` context crop rect in Core Image pixel coordinates
-    /// expected by `MiniFASNetV2` (`80×80` BGR input).
-    static func antiSpoofCropRect(
-        normalizedFaceBox: CGRect,
-        imageWidth: CGFloat,
-        imageHeight: CGFloat,
-        scale: CGFloat = 2.7
-    ) -> CGRect {
-        let bw = normalizedFaceBox.width * imageWidth
-        let bh = normalizedFaceBox.height * imageHeight
-        let cx = normalizedFaceBox.midX * imageWidth
-        let cy = normalizedFaceBox.midY * imageHeight
-        let clampedScale = min(scale, min((imageWidth - 1) / max(1, bw), (imageHeight - 1) / max(1, bh)))
-        let newW = max(16, bw * clampedScale)
-        let newH = max(16, bh * clampedScale)
-        let left = max(0, min(imageWidth - newW, cx - newW * 0.5))
-        let bottom = max(0, min(imageHeight - newH, cy - newH * 0.5))
-        return CGRect(x: left, y: bottom, width: min(newW, imageWidth - left), height: min(newH, imageHeight - bottom))
+/// Strict full eye-blink state machine (`open -> both eyes closed -> both eyes reopened`)
+/// for Liveness mode. Unlike yaw/pitch heuristics (which a tilted or wobbled phone photo
+/// can accidentally trigger), a still picture cannot close and reopen both eyes.
+struct NotchFaceUnlockBlinkTracker: Equatable {
+    enum Phase: Equatable {
+        case awaitingOpenBaseline
+        case awaitingBlinkClosure
+        case awaitingReopen
+        case completed
+    }
+
+    private(set) var phase: Phase = .awaitingOpenBaseline
+    private(set) var openFrameCount = 0
+    private(set) var baselineLeftEAR: CGFloat = 0
+    private(set) var baselineRightEAR: CGFloat = 0
+    private var lastFaceCenter: CGPoint?
+
+    var hasCompletedBlink: Bool { phase == .completed }
+
+    mutating func reset() {
+        phase = .awaitingOpenBaseline
+        openFrameCount = 0
+        baselineLeftEAR = 0
+        baselineRightEAR = 0
+        lastFaceCenter = nil
+    }
+
+    /// Feeds one frame's left/right Eye Aspect Ratios and normalized face center.
+    /// Returns `true` once a complete natural blink (`open -> closed -> open`) is verified.
+    @discardableResult
+    mutating func update(leftEAR: CGFloat, rightEAR: CGFloat, faceCenter: CGPoint) -> Bool {
+        if phase == .completed { return true }
+        guard leftEAR.isFinite, rightEAR.isFinite, leftEAR > 0.01, rightEAR > 0.01 else {
+            return false
+        }
+
+        // Reject sudden jumps (e.g. swapping a photo in front of the camera).
+        if let prev = lastFaceCenter {
+            let jump = hypot(faceCenter.x - prev.x, faceCenter.y - prev.y)
+            if jump > 0.09 {
+                reset()
+                lastFaceCenter = faceCenter
+                return false
+            }
+        }
+        lastFaceCenter = faceCenter
+
+        switch phase {
+        case .awaitingOpenBaseline:
+            // Require clearly open eyes across 2 steady frames to establish baseline.
+            guard leftEAR >= 0.16 && rightEAR >= 0.16 else { return false }
+            openFrameCount += 1
+            if openFrameCount == 1 {
+                baselineLeftEAR = leftEAR
+                baselineRightEAR = rightEAR
+            } else {
+                baselineLeftEAR = (baselineLeftEAR + leftEAR) * 0.5
+                baselineRightEAR = (baselineRightEAR + rightEAR) * 0.5
+                phase = .awaitingBlinkClosure
+            }
+            return false
+
+        case .awaitingBlinkClosure:
+            // Both eyes must close noticeably together (still photos stay flat).
+            let leftClosed = leftEAR <= baselineLeftEAR * 0.72
+            let rightClosed = rightEAR <= baselineRightEAR * 0.72
+            let avgClosed = (leftEAR + rightEAR) <= (baselineLeftEAR + baselineRightEAR) * 0.68
+            if leftClosed && rightClosed && avgClosed {
+                phase = .awaitingReopen
+            } else if leftEAR > baselineLeftEAR && rightEAR > baselineRightEAR {
+                // Gently track a wider open baseline without letting single spikes skew it.
+                baselineLeftEAR = min(baselineLeftEAR * 1.15, (baselineLeftEAR * 0.7 + leftEAR * 0.3))
+                baselineRightEAR = min(baselineRightEAR * 1.15, (baselineRightEAR * 0.7 + rightEAR * 0.3))
+            }
+            return false
+
+        case .awaitingReopen:
+            // Both eyes must reopen cleanly to complete the blink cycle.
+            if leftEAR >= baselineLeftEAR * 0.84 && rightEAR >= baselineRightEAR * 0.84 {
+                phase = .completed
+                return true
+            }
+            return false
+
+        case .completed:
+            return true
+        }
     }
 }
 
@@ -742,7 +765,16 @@ enum NotchFaceUnlockSupport {
         defaults.bool(forKey: DefaultsKey.notchFaceUnlockAutoScan)
     }
 
+    static func autoRetries(in defaults: UserDefaults = .standard) -> Int {
+        let raw = defaults.object(forKey: DefaultsKey.notchFaceUnlockAutoRetries) as? Int ?? 1
+        return min(3, max(0, raw))
+    }
+
     static func allowExternalCameras(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: DefaultsKey.notchFaceUnlockAllowExternalCameras)
+    }
+
+    static func darkRoomFillLightEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: DefaultsKey.notchFaceUnlockDarkRoomFillLight)
     }
 }
