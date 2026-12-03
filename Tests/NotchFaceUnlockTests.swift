@@ -48,51 +48,29 @@ enum NotchFaceUnlockTests {
         suite.expect(NotchFaceUnlockMath.bestMatchScore(embedding: probe, bank: []) == 0,
                      "empty embedding bank returns 0")
 
-        // Stricter top-1 + top-3 consensus matching:
-        // A genuine multi-angle user matches multiple templates in their pose cluster strongly,
-        // while a lookalike with a single lucky outlier spike is rejected by top-3 consensus.
-        let poseClusterBank: [[Float]] = [
-            NotchFaceUnlockMath.l2Normalize([0.92, 0.39, 0.0]),
-            NotchFaceUnlockMath.l2Normalize([0.90, 0.43, 0.0]),
-            NotchFaceUnlockMath.l2Normalize([0.88, 0.47, 0.0]),
-            NotchFaceUnlockMath.l2Normalize([0.20, 0.98, 0.0]),
-            NotchFaceUnlockMath.l2Normalize([0.0, 0.25, 0.97]),
+        // Matching one enrolled angle is sufficient even if other poses score poorly.
+        let singlePoseBank: [[Float]] = [
+            [0.51, sqrt(1 - 0.51 * 0.51), 0],
+            [0, 1, 0],
+            [0, 0, 1],
         ]
-        let genuineProbe = NotchFaceUnlockMath.l2Normalize([0.91, 0.41, 0.0])
-        let genuineEval = NotchFaceUnlockMath.evaluateMatch(
-            embedding: genuineProbe,
-            bank: poseClusterBank,
-            threshold: NotchFaceUnlockMode.liveness.similarityThreshold,
-            consensusThreshold: NotchFaceUnlockMode.liveness.consensusThreshold
-        )
-        suite.expect(genuineEval.matched && genuineEval.bestScore > 0.99 && genuineEval.topKMean > 0.99,
-                     "enrolled user matching a pose cluster clears both primary and top-3 consensus thresholds")
+        let singlePoseScore = NotchFaceUnlockMath.bestMatchScore(embedding: [1, 0, 0], bank: singlePoseBank)
+        suite.expect(singlePoseScore >= NotchFaceUnlockMode.fast.similarityThreshold
+                     && singlePoseScore >= NotchFaceUnlockMode.liveness.similarityThreshold,
+                     "one enrolled pose above the original thresholds passes identity matching in both modes")
 
-        // Lookalike spikes against 1 outlier template (~0.60) but scores weakly (~0.20) on all others.
-        let outlierBank: [[Float]] = [
-            NotchFaceUnlockMath.l2Normalize([0.60, 0.80, 0.0]),
-            NotchFaceUnlockMath.l2Normalize([0.20, 0.0, 0.98]),
-            NotchFaceUnlockMath.l2Normalize([0.15, 0.0, 0.99]),
-            NotchFaceUnlockMath.l2Normalize([0.10, 0.0, 0.995]),
-        ]
-        let lookalikeProbe: [Float] = [1.0, 0.0, 0.0]
-        let lookalikeEval = NotchFaceUnlockMath.evaluateMatch(
-            embedding: lookalikeProbe,
-            bank: outlierBank,
-            threshold: NotchFaceUnlockMode.fast.similarityThreshold,
-            consensusThreshold: NotchFaceUnlockMode.fast.consensusThreshold
+        let marginalScore = NotchFaceUnlockMath.bestMatchScore(
+            embedding: [1, 0, 0], bank: [[0.49, sqrt(1 - 0.49 * 0.49), 0]]
         )
-        suite.expect(!lookalikeEval.matched && lookalikeEval.bestScore >= 0.59 && lookalikeEval.topKMean < 0.40,
-                     "a single-template lookalike spike is rejected when top-3 template consensus fails")
-
-        // Small bank (<3 templates) still evaluates cleanly.
-        let singleTemplateEval = NotchFaceUnlockMath.evaluateMatch(
-            embedding: [1, 0, 0],
-            bank: [[1, 0, 0]],
-            threshold: 0.55,
-            consensusThreshold: 0.50
+        suite.expect(marginalScore >= NotchFaceUnlockMode.fast.similarityThreshold
+                     && marginalScore < NotchFaceUnlockMode.liveness.similarityThreshold,
+                     "a 0.49 match passes Fast while remaining below the original Liveness threshold")
+        let weakScore = NotchFaceUnlockMath.bestMatchScore(
+            embedding: [1, 0, 0], bank: [[0.47, sqrt(1 - 0.47 * 0.47), 0]]
         )
-        suite.expect(singleTemplateEval.matched, "small embedding banks evaluate cleanly with available templates")
+        suite.expect(weakScore < NotchFaceUnlockMode.fast.similarityThreshold
+                     && weakScore < NotchFaceUnlockMode.liveness.similarityThreshold,
+                     "matches below the original thresholds remain rejected in both modes")
     }
 
     private static func similarityTransformContracts(_ suite: TestSuite) {
@@ -317,11 +295,9 @@ enum NotchFaceUnlockTests {
                      "Face Unlock offers two ordered tiers: Fast and Liveness")
         suite.expect(!NotchFaceUnlockMode.fast.requiresLiveness && NotchFaceUnlockMode.liveness.requiresLiveness,
                      "Fast matches immediately and Liveness requires a complete eye blink")
-        suite.expect(NotchFaceUnlockMode.fast.similarityThreshold >= 0.55
-                     && NotchFaceUnlockMode.liveness.similarityThreshold >= NotchFaceUnlockMode.fast.similarityThreshold
-                     && NotchFaceUnlockMode.fast.consensusThreshold >= 0.50
-                     && NotchFaceUnlockMode.liveness.consensusThreshold >= NotchFaceUnlockMode.fast.consensusThreshold,
-                     "SFace thresholds enforce stricter lookalike rejection with top-K consensus")
+        suite.expect(NotchFaceUnlockMode.fast.similarityThreshold == 0.48
+                     && NotchFaceUnlockMode.liveness.similarityThreshold == 0.50,
+                     "SFace uses the original Fast and Liveness similarity thresholds")
         suite.expect(NotchFaceUnlockMode.fast.scanTimeout < NotchFaceUnlockMode.liveness.scanTimeout,
                      "Liveness grants a longer scan window than Fast")
 

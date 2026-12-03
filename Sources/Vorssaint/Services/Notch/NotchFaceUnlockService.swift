@@ -1182,17 +1182,12 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
             }
 
         case .unlock, .test:
-            let match = NotchFaceUnlockMath.evaluateMatch(
-                embedding: embedding,
-                bank: enrolledBank,
-                threshold: recognitionMode.similarityThreshold,
-                consensusThreshold: recognitionMode.consensusThreshold
-            )
+            let score = NotchFaceUnlockMath.bestMatchScore(embedding: embedding, bank: enrolledBank)
             if recognitionMode.requiresLiveness {
                 updateLivenessState(for: face)
             }
 
-            if match.matched {
+            if score >= recognitionMode.similarityThreshold {
                 consecutiveMatches += 1
             } else {
                 consecutiveMatches = 0
@@ -1215,9 +1210,9 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
             darkRoomTracker.reset()
             onFillLightChanged?(false)
             if current == .unlock {
-                onUnlockMatched?(match.bestScore, latencyMs)
+                onUnlockMatched?(score, latencyMs)
             } else {
-                onTestMatched?(match.bestScore, latencyMs, summary)
+                onTestMatched?(score, latencyMs, summary)
             }
         }
     }

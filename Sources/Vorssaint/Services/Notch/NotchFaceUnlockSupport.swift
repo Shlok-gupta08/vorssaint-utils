@@ -33,9 +33,9 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .fast:
-            return "Matches your face right away with built-in hardware camera lock (blocking virtual cameras) and stricter multi-template similarity. Quickest unlock at arm's length — does not check for photos or screens."
+            return "Matches your face against your enrolled angles with built-in hardware camera lock (blocking virtual cameras). Quickest unlock at arm's length — does not check for photos or screens."
         case .liveness:
-            return "Requires a real, complete eye blink (open → closed → open) on both eyes while matching your face with stricter multi-template similarity and hardware camera lock. Stops still photos on paper or phone screens in any lighting."
+            return "Requires a real, complete eye blink (open → closed → open) on both eyes while matching your face against your enrolled angles with hardware camera lock. Stops still photos on paper or phone screens in any lighting."
         }
     }
 
@@ -45,37 +45,25 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
         case .fast:
             return [
                 "Physical hardware camera lock (blocks OBS & virtual webcams)",
-                "Stricter multi-template SFace matching against lookalikes",
+                "SFace matching against your enrolled angles",
                 "Fastest arm's-length recognition with zero extra steps",
             ]
         case .liveness:
             return [
                 "Physical hardware camera lock (blocks OBS & virtual webcams)",
-                "Stricter multi-template SFace matching against lookalikes",
+                "SFace matching against your enrolled angles",
                 "Requires a real full eye blink (open → closed → open) on both eyes",
                 "Still photos on paper or phones cannot pass — works in any lighting",
             ]
         }
     }
 
-    /// Primary cosine similarity threshold against the enrolled SFace embedding bank.
-    /// OpenCV Zoo's official SFace cosine threshold is 0.363; 0.55–0.57 paired with
-    /// top-3 consensus strongly rejects similar-looking impostors while preserving
-    /// fast multi-angle matching for the enrolled user (typically 0.62–0.85).
+    /// Cosine similarity threshold against the best matching enrolled template.
+    /// Restores the original thresholds for recognition across enrolled angles.
     var similarityThreshold: Float {
         switch self {
-        case .fast: return 0.55
-        case .liveness: return 0.57
-        }
-    }
-
-    /// Minimum mean similarity across the top-K matching enrolled templates.
-    /// Rejects single-template lucky spikes from lookalikes without hurting
-    /// genuine multi-angle recognition (each enrolled pose stores normal + dim variants).
-    var consensusThreshold: Float {
-        switch self {
-        case .fast: return 0.50
-        case .liveness: return 0.52
+        case .fast: return 0.48
+        case .liveness: return 0.50
         }
     }
 
@@ -305,49 +293,6 @@ enum NotchFaceUnlockMath {
             if score > best { best = score }
         }
         return best > -1 ? best : 0
-    }
-
-    /// Evaluates an embedding against the enrolled multi-angle bank using both
-    /// top-1 peak similarity AND top-K (`min(3, bank.count)`) consensus mean.
-    ///
-    /// Requiring multiple templates in the matching pose cluster to agree blocks
-    /// single-template lucky spikes from similar-looking people while keeping
-    /// sub-second multi-angle matching for the enrolled user.
-    static func evaluateMatch(
-        embedding: [Float],
-        bank: [[Float]],
-        threshold: Float,
-        consensusThreshold: Float
-    ) -> (matched: Bool, bestScore: Float, topKMean: Float) {
-        guard !embedding.isEmpty, !bank.isEmpty else { return (false, 0, 0) }
-        let normalized = l2Normalize(embedding)
-        var top1: Float = -1
-        var top2: Float = -1
-        var top3: Float = -1
-        for template in bank {
-            let score = cosineSimilarity(normalized, template)
-            if score > top1 {
-                top3 = top2
-                top2 = top1
-                top1 = score
-            } else if score > top2 {
-                top3 = top2
-                top2 = score
-            } else if score > top3 {
-                top3 = score
-            }
-        }
-        guard top1 > -1 else { return (false, 0, 0) }
-        let topKMean: Float
-        if bank.count >= 3, top3 > -1 {
-            topKMean = (top1 + top2 + top3) / 3.0
-        } else if bank.count == 2, top2 > -1 {
-            topKMean = (top1 + top2) * 0.5
-        } else {
-            topKMean = top1
-        }
-        let matched = top1 >= threshold && topKMean >= consensusThreshold
-        return (matched, top1, topKMean)
     }
 
     /// Closed-form 2D similarity transform (uniform scale + rotation + translation,
