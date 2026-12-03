@@ -115,7 +115,7 @@ final class NotchLyricsCanvasNSView: NSView {
             NSColor.black.cgColor,
             NSColor.clear.cgColor,
         ]
-        maskGradient.locations = [0.0, 0.11, 0.89, 1.0]
+        maskGradient.locations = [0.0, 0.16, 0.84, 1.0]
         maskGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
         maskGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
         layer?.mask = maskGradient
@@ -216,8 +216,13 @@ final class NotchLyricsCanvasNSView: NSView {
             )
             let size = block.renderedSize
             block.bounds = CGRect(origin: .zero, size: size)
-            block.anchorPoint = CGPoint(x: 0, y: 0.5)
-            block.position = CGPoint(x: horizontalInset, y: y + size.height / 2)
+            if block.isRightToLeft {
+                block.anchorPoint = CGPoint(x: 1, y: 0.5)
+                block.position = CGPoint(x: width - horizontalInset, y: y + size.height / 2)
+            } else {
+                block.anchorPoint = CGPoint(x: 0, y: 0.5)
+                block.position = CGPoint(x: horizontalInset, y: y + size.height / 2)
+            }
             block.shadowColor = NSColor.white.cgColor
             block.shadowOffset = .zero
             block.shadowRadius = fontSize >= 24 ? 14 : 6
@@ -307,7 +312,7 @@ final class NotchLyricsCanvasNSView: NSView {
             let lineCenterY = blockLayers[activeIndex].position.y
             return anchorY - lineCenterY
         }
-        return bounds.height * 0.22
+        return anchorY - blockLayers[0].position.y
     }
 
     private func scrollToActive(animated: Bool) {
@@ -377,8 +382,11 @@ final class NotchLyricsCanvasNSView: NSView {
         guard abs(delta) > 0.05 else { return }
 
         let base = targetContainerY()
-        let minOffset = (bounds.height * 0.55 - contentHeight) - base
-        let maxOffset = (bounds.height * 0.35) - base
+        let anchorY = bounds.height * activeAnchorRatio
+        let firstCenter = blockLayers.first?.position.y ?? 0
+        let lastCenter = blockLayers.last?.position.y ?? contentHeight
+        let minOffset = (anchorY - lastCenter) - base
+        let maxOffset = (anchorY - firstCenter) - base
         let clampedLow = min(minOffset, maxOffset)
         let clampedHigh = max(minOffset, maxOffset)
         manualScrollOffset = min(clampedHigh, max(clampedLow, manualScrollOffset + delta))
@@ -404,12 +412,17 @@ final class NotchLyricsCanvasNSView: NSView {
 private final class NotchLyricBlockLayer: CALayer {
     var lineIndex = 0
     private(set) var renderedSize: CGSize = .zero
+    private(set) var isRightToLeft = false
 
     func render(text: String, maxWidth: CGFloat, fontSize: CGFloat, scale: CGFloat) {
+        let rtl = Self.detectRightToLeft(text)
+        isRightToLeft = rtl
+
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .left
+        paragraph.alignment = rtl ? .right : .left
+        paragraph.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
         paragraph.lineBreakMode = .byWordWrapping
-        paragraph.lineHeightMultiple = 1.14
+        paragraph.lineHeightMultiple = 1.18
 
         let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
         let attributes: [NSAttributedString.Key: Any] = [
@@ -417,14 +430,31 @@ private final class NotchLyricBlockLayer: CALayer {
             .foregroundColor: NSColor.white,
             .paragraphStyle: paragraph,
         ]
-        let attributed = NSAttributedString(string: text, attributes: attributes)
-        let bounding = attributed.boundingRect(
-            with: NSSize(width: maxWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        let width = ceil(max(12, min(maxWidth, bounding.width + 6)))
-        let height = ceil(max(fontSize * 1.25, bounding.height + 6))
+        let storage = NSTextStorage(string: text, attributes: attributes)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: maxWidth, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+
+        let glyphRange = layoutManager.glyphRange(for: container)
+        let usedRect = layoutManager.usedRect(for: container)
+        // Generous symmetric vertical cushion so tall diacritics / matras
+        // (Devanagari, Thai, Arabic, Vietnamese, CJK) never clip and remain
+        // optically centered around `position.y` across every script.
+        let verticalPad = ceil(fontSize * 0.22)
+        let horizontalPad: CGFloat = 6
+        let width = ceil(max(12, min(maxWidth, usedRect.width + horizontalPad * 2)))
+        let contentH = max(fontSize * 1.25, usedRect.height)
+        let height = ceil(contentH + verticalPad * 2)
         renderedSize = CGSize(width: width, height: height)
+
+        // Re-set container width to the exact tight box width so RTL right-alignment
+        // sits flush against the right edge of this layer.
+        container.size = NSSize(width: max(12, width - horizontalPad * 2), height: .greatestFiniteMagnitude)
+        layoutManager.ensureLayout(for: container)
+        let finalUsed = layoutManager.usedRect(for: container)
 
         let pixelW = max(1, Int(ceil(width * scale)))
         let pixelH = max(1, Int(ceil(height * scale)))
@@ -440,20 +470,44 @@ private final class NotchLyricBlockLayer: CALayer {
         ) else { return }
 
         ctx.scaleBy(x: scale, y: scale)
-        // Flip to top-down AppKit drawing coordinates so NSAttributedString renders right-side up.
+        // Flip to top-down AppKit drawing coordinates so NSLayoutManager renders right-side up.
         ctx.translateBy(x: 0, y: height)
         ctx.scaleBy(x: 1, y: -1)
         let nsContext = NSGraphicsContext(cgContext: ctx, flipped: true)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsContext
-        attributed.draw(
-            with: NSRect(x: 0, y: 2, width: width, height: height),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
+        let originX = horizontalPad - finalUsed.minX
+        let originY = (height - finalUsed.height) / 2 - finalUsed.minY
+        layoutManager.drawGlyphs(forGlyphRange: glyphRange, at: NSPoint(x: originX, y: originY))
         NSGraphicsContext.restoreGraphicsState()
 
         contents = ctx.makeImage()
         contentsScale = scale
         contentsGravity = .resizeAspect
+    }
+
+    private static func detectRightToLeft(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            // Hebrew, Arabic, Syriac, Thaana, NKo, Samaritan, Mandaic, Arabic Extended
+            if (0x0590...0x08FF).contains(v)
+                || (0xFB1D...0xFDFF).contains(v)
+                || (0xFE70...0xFEFF).contains(v) {
+                return true
+            }
+            // First strong LTR letter wins immediately so mixed titles stay LTR.
+            if (0x0041...0x005A).contains(v)
+                || (0x0061...0x007A).contains(v)
+                || (0x00C0...0x024F).contains(v)
+                || (0x0400...0x052F).contains(v)
+                || (0x0900...0x0DFF).contains(v)
+                || (0x0E00...0x0E7F).contains(v)
+                || (0x3040...0x30FF).contains(v)
+                || (0x4E00...0x9FFF).contains(v)
+                || (0xAC00...0xD7AF).contains(v) {
+                return false
+            }
+        }
+        return false
     }
 }

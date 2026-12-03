@@ -903,6 +903,9 @@ enum DefaultsKey {
     static let notchShowInCaptures = "notchShowInCaptures"
     static let notchLockScreen = "notchLockScreen" // music and live activities over the lock screen
     static let notchLockSounds = "notchLockSounds" // padlock sounds as the Mac locks and unlocks
+    static let notchFaceUnlockEnabled = "notchFaceUnlockEnabled" // opt-in convenience Face ID unlock on lock screen
+    static let notchFaceUnlockMode = "notchFaceUnlockMode" // NotchFaceUnlockMode.rawValue ("fast" / "liveness")
+    static let notchFaceUnlockAutoScan = "notchFaceUnlockAutoScan" // automatically scan on wake / lid open
     // Legacy inverse preference; the explicit visibility switch supersedes it.
     static let notchHideInCaptures = "notchHideInCaptures"
     static let panelControlNotch = "panelControlNotch"
@@ -1501,6 +1504,9 @@ enum Defaults {
         DefaultsKey.notchShowInCaptures: true,
         DefaultsKey.notchLockScreen: false,
         DefaultsKey.notchLockSounds: false,
+        DefaultsKey.notchFaceUnlockEnabled: false,
+        DefaultsKey.notchFaceUnlockMode: "fast",
+        DefaultsKey.notchFaceUnlockAutoScan: true,
         DefaultsKey.notchHideInCaptures: false,
         DefaultsKey.panelControlNotch: true,
         DefaultsKey.radialMenuEnabled: false,

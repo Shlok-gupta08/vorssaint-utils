@@ -94,6 +94,8 @@ enum NotchLockLifecycleTests {
         var playbackSubscription: Bool?
         var screenObserver: NSObjectProtocol?
         var wakeObserver: NSObjectProtocol?
+        var systemWakeObserver: NSObjectProtocol?
+        var displaySleepObserver: NSObjectProtocol?
         var presentationGeneration = 0
         var wasLocked = false
         var isScreenSaver = false
@@ -101,6 +103,7 @@ enum NotchLockLifecycleTests {
         var wakeAssertionReleases = 0
         var earlyUnlockStops = 0
         func stopEarlyUnlockWatch() { earlyUnlockStops += 1 }
+        func stopFaceUnlock(dismissPanel: Bool) {}
         func releaseLockScreenWakeAssertion() { wakeAssertionReleases += 1 }
         func showScene(in space: NotchOverlaySpace, frames: Frames, gates: NotchLockScreenModel.Gates) {
             shownScenes += 1

@@ -28,6 +28,7 @@ final class NotchLockScreenModel: ObservableObject {
     @Published var playerDismissed = false
     @Published var musicPersistenceExpired = false
     @Published var levelNotice: NotchNotice?
+    @Published var faceUnlockStage: NotchFaceUnlockStage = .idle
     /// Invoked by `NotchLockScreenService` to present or dismiss the full-screen artwork panel.
     var onArtworkExpandChanged: ((Bool) -> Void)?
 
@@ -60,6 +61,7 @@ final class NotchLockScreenModel: ObservableObject {
         artworkExpanded = false
         lyricsExpanded = false
         levelNotice = nil
+        faceUnlockStage = .idle
         if resetDismissal {
             playerDismissed = false
             musicPersistenceExpired = false
@@ -786,10 +788,13 @@ struct NotchLockScreenArtExpandView: View {
             : max(280, min(size.height * 0.425, size.width * 0.36))
         let controlsWidth: CGFloat = max(320, min(420, heroSide * 0.72))
         let lyricsWidth = max(340, min(820, size.width * 0.40))
-        // Match the artwork + controls column height and align top edges so
-        // ~3 lines sit cleanly above the active line (reaching the artwork's
-        // top edge) and ~3 lines sit symmetrically below.
-        let lyricsHeight = max(320, min(size.height * 0.62, heroSide + 188))
+        // Symmetrically center the lyrics viewport on the album artwork's exact
+        // vertical midpoint (`heroSide / 2`), extending equally above and below
+        // by `symOverflow` so the active line always sits dead-level with the
+        // middle of the album art and an identical number of lines appear above
+        // and below across every language and screen size.
+        let symOverflow = min(40, size.height * 0.036)
+        let lyricsHeight = heroSide + symOverflow * 2
         let columnGap: CGFloat = lyricsShown && wide ? max(64, min(210, size.width * 0.095)) : 0
         let fontSize = max(26, min(44, size.height * 0.032))
         let lineSpacing = max(24, min(42, size.height * 0.029))
@@ -798,26 +803,30 @@ struct NotchLockScreenArtExpandView: View {
             playerColumn(playback, artworkSide: heroSide, controlsWidth: controlsWidth)
 
             if lyricsShown {
-                NotchLockScreenLyricsPane(
-                    playback: playback,
-                    accent: accent,
-                    width: lyricsWidth,
-                    height: lyricsHeight,
-                    fontSize: fontSize,
-                    lineSpacing: lineSpacing
-                )
-                .transition(
-                    reduceMotion
-                    ? .opacity
-                    : .asymmetric(
-                        insertion: .opacity
-                            .combined(with: .offset(x: 64))
-                            .combined(with: .scale(scale: 0.96, anchor: .leading)),
-                        removal: .opacity
-                            .combined(with: .offset(x: 44))
-                            .combined(with: .scale(scale: 0.97, anchor: .leading))
+                Color.clear
+                    .frame(width: lyricsWidth, height: heroSide)
+                    .overlay(alignment: .center) {
+                        NotchLockScreenLyricsPane(
+                            playback: playback,
+                            accent: accent,
+                            width: lyricsWidth,
+                            height: lyricsHeight,
+                            fontSize: fontSize,
+                            lineSpacing: lineSpacing
+                        )
+                    }
+                    .transition(
+                        reduceMotion
+                        ? .opacity
+                        : .asymmetric(
+                            insertion: .opacity
+                                .combined(with: .offset(x: 64))
+                                .combined(with: .scale(scale: 0.96, anchor: .leading)),
+                            removal: .opacity
+                                .combined(with: .offset(x: 44))
+                                .combined(with: .scale(scale: 0.97, anchor: .leading))
+                        )
                     )
-                )
             }
         }
         .padding(.horizontal, max(36, size.width * 0.04))
@@ -1263,7 +1272,7 @@ private struct NotchLockScreenLyricsPane: View {
                 activeIndex: active,
                 fontSize: fontSize,
                 lineSpacing: lineSpacing,
-                horizontalInset: 10,
+                horizontalInset: 14,
                 activeAnchorRatio: 0.50,
                 canSeek: music.canSeek,
                 reduceMotion: reduceMotion,
@@ -1320,7 +1329,7 @@ private struct NotchLockScreenLyricsPane: View {
         LinearGradient(
             stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.14),
+                .init(color: .black, location: 0.16),
                 .init(color: .black, location: 0.84),
                 .init(color: .clear, location: 1),
             ],

@@ -10,6 +10,7 @@ import Foundation
 enum NotchLockScreenTests {
     static func run(_ suite: TestSuite) {
         NotchLockLifecycleTests.run(suite)
+        NotchFaceUnlockTests.run(suite)
         sessionContracts(suite)
         preferenceContracts(suite)
         layoutContracts(suite)

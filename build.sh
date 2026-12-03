@@ -305,6 +305,7 @@ if (( TEST )); then
         Sources/Vorssaint/Services/Notch/NotchAgentSupport.swift
         Sources/Vorssaint/Core/NotchLockScreenStrings.swift
         Sources/Vorssaint/Services/Notch/NotchLockScreenSupport.swift
+        Sources/Vorssaint/Services/Notch/NotchFaceUnlockSupport.swift
         Sources/Vorssaint/Services/AgentUsage/AgentAccounts.swift
         Sources/Vorssaint/Services/AgentUsage/AgentUsageModels.swift
         Sources/Vorssaint/Services/AgentUsage/AgentPricing.swift
@@ -678,6 +679,14 @@ cp Resources/agent-prices.json "$STAGE/Contents/Resources/agent-prices.json"
 cp .build/zstd-source/LICENSE "$STAGE/Contents/Resources/Zstd-LICENSE.txt"
 cp Resources/dictation-models.json "$STAGE/Contents/Resources/dictation-models.json"
 cp Resources/Dictation-NOTICES.txt "$STAGE/Contents/Resources/Dictation-NOTICES.txt"
+if [[ -d Resources/FaceUnlock/SFace.mlpackage ]]; then
+    COREML_BIN="$(xcrun --find coremlcompiler 2>/dev/null || true)"
+    if [[ -n "$COREML_BIN" ]]; then
+        echo "▸ Compiling SFace CoreML model…"
+        "$COREML_BIN" compile Resources/FaceUnlock/SFace.mlpackage "$STAGE/Contents/Resources" >/dev/null
+    fi
+    [[ -f Resources/FaceUnlock/SFace-LICENSE.txt ]] && cp Resources/FaceUnlock/SFace-LICENSE.txt "$STAGE/Contents/Resources/SFace-LICENSE.txt"
+fi
 cp build/VorssaintDictationWorker "$STAGE/Contents/MacOS/VorssaintDictationWorker"
 cp Resources/com.vorssaint.utils.fan-control.plist \
     "$STAGE/Contents/Library/LaunchDaemons/$FAN_HELPER_ID.plist"

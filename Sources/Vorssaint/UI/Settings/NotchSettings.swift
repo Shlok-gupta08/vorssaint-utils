@@ -1016,7 +1016,9 @@ struct NotchSettings: View {
             SettingsCard(title: locked.title) {
                 switchRow("lock.display", locked.show, caption: locked.showHint, isOn: $lockScreen)
                 switchRow("speaker.wave.2", locked.sounds, caption: locked.soundsHint, isOn: $lockSounds)
-            }        }
+            }
+            NotchFaceUnlockSettingsCard()
+        }
     }
 
     private var hoverDelayControl: some View {
