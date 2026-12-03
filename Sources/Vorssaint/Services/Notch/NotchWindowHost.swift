@@ -142,11 +142,14 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
     func setSeparatesPills(_ enabled: Bool) {
         let changesMode = enabled != targetSeparatesPills
         targetSeparatesPills = enabled
-        // Never rip off the animated silhouette mask mid-close (e.g. entering
-        // fullscreen or switching desktops while the island is closing): doing
-        // so stops Core Animation and freezes the panel until settle().
-        if enabled, isAnimating, !canvas.backdropPresentation.separatesPills,
+        // Never rip off the unified silhouette mask while an expanded surface
+        // (such as the App Panel opened via the menu bar icon) is resting open
+        // or mid-flight: flipping `separatesPills` to `true` before `present(...)`
+        // would take `usesDeckShortcut`, skipping the closing spring and snapping
+        // straight to the resting strip. `settle()` applies `true` once settled.
+        if enabled, !canvas.backdropPresentation.separatesPills,
            targetSize.height > currentGeometry.stripHeight {
+            if changesMode && isPresented { changesActivityMode = true }
             return
         }
         if changesMode && isPresented {
@@ -269,8 +272,13 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         // silhouette spring so the island expands and contracts fluidly.
         let exitsDeckToUnifiedSurface = swapsActivityMode && !targetSeparatesPills
             && canvas.backdropPresentation.separatesPills
+        let entersDeckFromExpandedSurface = swapsActivityMode && targetSeparatesPills
+            && !canvas.backdropPresentation.separatesPills
+            && targetSize.height > geometry.stripHeight
         let effectiveTransition: NotchContentTransition = exitsDeckToUnifiedSurface
             ? (size.height > geometry.stripHeight ? .reveal : (transitionContent == .depart ? .depart : .replace))
+            : entersDeckFromExpandedSurface
+            ? (transitionContent == .dismiss ? .dismiss : .replace)
             : (swapsActivityMode && transitionContent != .depart)
             ? .replace
             : (revealing || restoringVisibility) ? .reveal : transitionContent

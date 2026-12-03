@@ -684,8 +684,13 @@ if [[ -d Resources/FaceUnlock/SFace.mlpackage ]]; then
     if [[ -n "$COREML_BIN" ]]; then
         echo "▸ Compiling SFace CoreML model…"
         "$COREML_BIN" compile Resources/FaceUnlock/SFace.mlpackage "$STAGE/Contents/Resources" >/dev/null
+        if [[ -d Resources/FaceUnlock/MiniFASNetV2.mlpackage ]]; then
+            echo "▸ Compiling MiniFASNetV2 anti-spoof CoreML model…"
+            "$COREML_BIN" compile Resources/FaceUnlock/MiniFASNetV2.mlpackage "$STAGE/Contents/Resources" >/dev/null
+        fi
     fi
     [[ -f Resources/FaceUnlock/SFace-LICENSE.txt ]] && cp Resources/FaceUnlock/SFace-LICENSE.txt "$STAGE/Contents/Resources/SFace-LICENSE.txt"
+    [[ -f Resources/FaceUnlock/MiniFASNetV2-LICENSE.txt ]] && cp Resources/FaceUnlock/MiniFASNetV2-LICENSE.txt "$STAGE/Contents/Resources/MiniFASNetV2-LICENSE.txt"
 fi
 cp build/VorssaintDictationWorker "$STAGE/Contents/MacOS/VorssaintDictationWorker"
 cp Resources/com.vorssaint.utils.fan-control.plist \

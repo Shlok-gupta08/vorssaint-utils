@@ -6,6 +6,7 @@ import AVFoundation
 import CoreImage
 import CoreML
 import Foundation
+import SwiftUI
 import Vision
 
 /// Sub-1-second on-device Face Unlock engine powered by Apple Neural Engine
@@ -31,6 +32,8 @@ final class NotchFaceUnlockService: ObservableObject {
     @Published private(set) var keychainAuthorized = false
     @Published private(set) var isAuthorizingKeychain = false
     @Published private(set) var modelAvailable = false
+    @Published private(set) var antiSpoofModelAvailable = false
+    @Published private(set) var activeFlash: NotchFaceUnlockFlashState?
     @Published private(set) var lastMatchScore: Float = 0
     @Published private(set) var lastMatchLatencyMs: Int = 0
     @Published private(set) var enrollmentProgress = 0
@@ -43,6 +46,7 @@ final class NotchFaceUnlockService: ObservableObject {
     @Published private(set) var accessibilityGranted: Bool = AXIsProcessTrusted()
 
     var onStageChanged: ((NotchFaceUnlockStage) -> Void)?
+    var onFlashChanged: ((NotchFaceUnlockFlashState?) -> Void)?
 
     /// Exposed exclusively for the Settings enrollment live circular preview.
     var previewSession: AVCaptureSession { pipeline.captureSession }
@@ -53,10 +57,29 @@ final class NotchFaceUnlockService: ObservableObject {
     private var scanGeneration = 0
     private var scanStartedOnScreenSaver = false
     private var promptedLaunchAuthorization = false
+    private var testFlashWindow: NSWindow?
 
     private init() {
         pipeline.onUnlockMatched = { [weak self] score, latencyMs in
             DispatchQueue.main.async { self?.finishUnlockMatch(score: score, latencyMs: latencyMs) }
+        }
+        pipeline.onFlashChanged = { [weak self] flash in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.updateFlash(flash)
+            }
+        }
+        pipeline.onSpoofRejected = { [weak self] reason in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.updateFlash(nil)
+                if self.isTesting {
+                    self.stopAll()
+                    self.testResultText = "Blocked: \(reason)"
+                } else if case .scanning = self.stage {
+                    self.finishUnlockFailure(reason: reason)
+                }
+            }
         }
         pipeline.onTestMatched = { [weak self] score, latencyMs in
             DispatchQueue.main.async {
@@ -106,6 +129,7 @@ final class NotchFaceUnlockService: ObservableObject {
         cameraPermission = AVCaptureDevice.authorizationStatus(for: .video)
         accessibilityGranted = AXIsProcessTrusted()
         modelAvailable = FaceUnlockVisionPipeline.bundledModelURL() != nil
+        antiSpoofModelAvailable = FaceUnlockVisionPipeline.bundledAntiSpoofModelURL() != nil
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
         keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.canReadPasswordSilently()
         if let profile = NotchFaceUnlockProfile.load() {
@@ -115,6 +139,12 @@ final class NotchFaceUnlockService: ObservableObject {
             isEnrolled = false
             pipeline.setEnrolledBank([])
         }
+    }
+
+    /// Re-evaluates the bound physical camera device when external camera
+    /// preference changes.
+    func refreshCameraSelection() {
+        pipeline.invalidateCaptureSession()
     }
 
     func requestCameraPermission(completion: ((Bool) -> Void)? = nil) {
@@ -171,7 +201,7 @@ final class NotchFaceUnlockService: ObservableObject {
         }
         guard !isAuthorizingKeychain else { return }
         isAuthorizingKeychain = true
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let authorized = NotchFaceUnlockKeychain.authorizeOnDesktop()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -297,6 +327,7 @@ final class NotchFaceUnlockService: ObservableObject {
         scanGeneration += 1
         isEnrolling = false
         isTesting = false
+        updateFlash(nil)
         pipeline.stopAll()
         if stage != .idle {
             stage = .idle
@@ -325,9 +356,50 @@ final class NotchFaceUnlockService: ObservableObject {
         onStageChanged?(newStage)
     }
 
+    private func updateFlash(_ newFlash: NotchFaceUnlockFlashState?) {
+        guard activeFlash != newFlash else { return }
+        activeFlash = newFlash
+        if isTesting {
+            updateDesktopTestFlashWindow(newFlash)
+        } else {
+            dismissDesktopTestFlashWindow()
+            onFlashChanged?(newFlash)
+        }
+    }
+
+    private func updateDesktopTestFlashWindow(_ flash: NotchFaceUnlockFlashState?) {
+        guard let flash, let screen = NSScreen.main ?? NSScreen.screens.first else {
+            dismissDesktopTestFlashWindow()
+            return
+        }
+        dismissDesktopTestFlashWindow()
+        let window = NSWindow(
+            contentRect: screen.frame,
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.ignoresMouseEvents = true
+        window.hasShadow = false
+        window.level = .screenSaver
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        window.contentView = NSHostingView(rootView: NotchFaceUnlockFlashOverlayView(flash: flash))
+        window.orderFrontRegardless()
+        testFlashWindow = window
+    }
+
+    private func dismissDesktopTestFlashWindow() {
+        guard let window = testFlashWindow else { return }
+        testFlashWindow = nil
+        window.orderOut(nil)
+    }
+
     private func finishUnlockMatch(score: Float, latencyMs: Int) {
         guard case .scanning = stage else { return }
         cancelPendingWork()
+        updateFlash(nil)
         lastMatchScore = score
         lastMatchLatencyMs = latencyMs
         // Turn off the camera LED immediately on match!
@@ -361,6 +433,7 @@ final class NotchFaceUnlockService: ObservableObject {
 
     private func finishUnlockFailure(reason: String) {
         cancelPendingWork()
+        updateFlash(nil)
         pipeline.stopAll()
         updateStage(.failed(reason: reason))
 
@@ -431,7 +504,7 @@ final class NotchFaceUnlockService: ObservableObject {
     private func injectStoredPasswordIfLocked() {
         guard Self.isScreenLocked(), AXIsProcessTrusted() else { return }
         let generation = scanGeneration
-        DispatchQueue.global(qos: .userInteractive).async {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             guard Self.isScreenLocked() else { return }
             // Strictly non-interactive read (`allowUI: false`) off the main thread:
             // a macOS Keychain ACL modal can NEVER block or hang the lock screen.
@@ -510,6 +583,8 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
     var onTestMatched: ((Float, Int) -> Void)?
     var onEnrollProgress: ((Int, String) -> Void)?
     var onEnrollCompleted: ((Int) -> Void)?
+    var onFlashChanged: ((NotchFaceUnlockFlashState?) -> Void)?
+    var onSpoofRejected: ((String) -> Void)?
 
     private let cameraQueue = DispatchQueue(label: "com.vorssaint.faceunlock.camera", qos: .userInteractive)
     private let visionQueue = DispatchQueue(label: "com.vorssaint.faceunlock.vision", qos: .userInteractive)
@@ -522,6 +597,8 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
     private var framesReceivedInSession = 0
     private var mlModel: MLModel?
     private var modelLoadAttempted = false
+    private var antiSpoofModel: MLModel?
+    private var antiSpoofLoadAttempted = false
 
     private let frameGateLock = NSLock()
     private var isProcessingFrame = false
@@ -531,11 +608,18 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
     private var recognitionMode: NotchFaceUnlockMode = .fast
     private var enrolledBank: [[Float]] = []
     private var consecutiveMatches = 0
+    private var consecutiveSpoofRejects = 0
     private var scanStartedAt = Date()
     private var baselineEAR: CGFloat?
     private var baselineYaw: Double?
     private var baselinePitch: Double?
     private var livenessPassed = false
+    private var flashChallengePassed = false
+    private var flashHue: NotchFaceUnlockFlashHue?
+    private var flashBaseline: NotchFaceUnlockPhotometricSample?
+    private var flashAmbientLuma: Float = 0.5
+    private var flashStartedAt: Date?
+    private var flashAttempts = 0
     private var enrollTarget = 8
     private var draftEmbeddings: [[Float]] = []
     private var lastEnrollCaptureAt = Date.distantPast
@@ -545,6 +629,16 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
             return compiled
         }
         if let pkg = Bundle.main.url(forResource: "SFace", withExtension: "mlpackage") {
+            return pkg
+        }
+        return nil
+    }
+
+    static func bundledAntiSpoofModelURL() -> URL? {
+        if let compiled = Bundle.main.url(forResource: "MiniFASNetV2", withExtension: "mlmodelc") {
+            return compiled
+        }
+        if let pkg = Bundle.main.url(forResource: "MiniFASNetV2", withExtension: "mlpackage") {
             return pkg
         }
         return nil
@@ -568,11 +662,13 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
 
     func prewarmModel() {
         visionQueue.async { [weak self] in
-            guard let self, let model = self.ensureModelLoaded() else { return }
-            if let dummy = try? MLMultiArray(shape: [1, 3, 112, 112], dataType: .float32),
+            guard let self else { return }
+            if let model = self.ensureModelLoaded(),
+               let dummy = try? MLMultiArray(shape: [1, 3, 112, 112], dataType: .float32),
                let provider = try? MLDictionaryFeatureProvider(dictionary: ["input": dummy]) {
                 _ = try? model.prediction(from: provider)
             }
+            _ = self.ensureAntiSpoofModelLoaded()
         }
     }
 
@@ -581,14 +677,9 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
         visionQueue.async { [weak self] in
             guard let self else { return }
             _ = self.ensureModelLoaded()
+            _ = self.ensureAntiSpoofModelLoaded()
             self.activeMode = .unlock
-            self.recognitionMode = mode
-            self.consecutiveMatches = 0
-            self.scanStartedAt = start
-            self.baselineEAR = nil
-            self.baselineYaw = nil
-            self.baselinePitch = nil
-            self.livenessPassed = (mode == .fast)
+            self.resetRecognitionState(mode: mode, startedAt: start)
         }
         startCapture()
     }
@@ -598,16 +689,28 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
         visionQueue.async { [weak self] in
             guard let self else { return }
             _ = self.ensureModelLoaded()
+            _ = self.ensureAntiSpoofModelLoaded()
             self.activeMode = .test
-            self.recognitionMode = mode
-            self.consecutiveMatches = 0
-            self.scanStartedAt = start
-            self.baselineEAR = nil
-            self.baselineYaw = nil
-            self.baselinePitch = nil
-            self.livenessPassed = (mode == .fast)
+            self.resetRecognitionState(mode: mode, startedAt: start)
         }
         startCapture()
+    }
+
+    private func resetRecognitionState(mode: NotchFaceUnlockMode, startedAt: Date) {
+        recognitionMode = mode
+        consecutiveMatches = 0
+        consecutiveSpoofRejects = 0
+        scanStartedAt = startedAt
+        baselineEAR = nil
+        baselineYaw = nil
+        baselinePitch = nil
+        livenessPassed = !mode.requiresLiveness
+        flashChallengePassed = !mode.usesScreenFlash
+        flashHue = nil
+        flashBaseline = nil
+        flashStartedAt = nil
+        flashAttempts = 0
+        onFlashChanged?(nil)
     }
 
     func beginEnrollment(target: Int) {
@@ -624,7 +727,12 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
 
     func stopAll() {
         visionQueue.async { [weak self] in
-            self?.activeMode = .none
+            guard let self else { return }
+            self.activeMode = .none
+            self.flashHue = nil
+            self.flashBaseline = nil
+            self.flashStartedAt = nil
+            self.onFlashChanged?(nil)
         }
         stopCapture()
     }
@@ -699,12 +807,37 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
                 self?.invalidateCaptureSession()
             }
         }
-        let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external],
+        // Hardware physical camera binding: always prefer the built-in camera
+        // and block virtual webcam extensions (OBS, Snap Camera, CMIO DAL, etc.)
+        // across all modes. External physical cameras require explicit opt-in.
+        let allowExternal = NotchFaceUnlockSupport.allowExternalCameras()
+        let builtInDiscovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera],
             mediaType: .video,
-            position: .front
+            position: .unspecified
         )
-        let device = discovery.devices.first ?? AVCaptureDevice.default(for: .video)
+        var candidates = builtInDiscovery.devices.filter {
+            !NotchFaceUnlockCameraGuard.isVirtualCamera(
+                modelID: $0.modelID,
+                localizedName: $0.localizedName,
+                manufacturer: $0.manufacturer
+            )
+        }
+        if candidates.isEmpty, allowExternal {
+            let extDiscovery = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.external],
+                mediaType: .video,
+                position: .unspecified
+            )
+            candidates = extDiscovery.devices.filter {
+                !NotchFaceUnlockCameraGuard.isVirtualCamera(
+                    modelID: $0.modelID,
+                    localizedName: $0.localizedName,
+                    manufacturer: $0.manufacturer
+                )
+            }
+        }
+        let device = candidates.first
         guard let device, let input = try? AVCaptureDeviceInput(device: device) else { return }
 
         captureSession.beginConfiguration()
@@ -746,6 +879,153 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
             return loaded
         }
         return nil
+    }
+
+    private func ensureAntiSpoofModelLoaded() -> MLModel? {
+        if let antiSpoofModel { return antiSpoofModel }
+        guard !antiSpoofLoadAttempted else { return nil }
+        antiSpoofLoadAttempted = true
+        guard let url = Self.bundledAntiSpoofModelURL() else { return nil }
+        let config = MLModelConfiguration()
+        config.computeUnits = .all
+        if url.pathExtension == "mlpackage" {
+            guard let compiledURL = try? MLModel.compileModel(at: url),
+                  let loaded = try? MLModel(contentsOf: compiledURL, configuration: config) else {
+                return nil
+            }
+            antiSpoofModel = loaded
+            return loaded
+        }
+        if let loaded = try? MLModel(contentsOf: url, configuration: config) {
+            antiSpoofModel = loaded
+            return loaded
+        }
+        return nil
+    }
+
+    /// Runs `MiniFASNetV2` (`80×80` BGR `2.7×` crop) on Apple Neural Engine and
+    /// returns the real/live face probability (`0...1`), or `nil` if unavailable.
+    private func evaluatePassiveAntiSpoof(pixelBuffer: CVPixelBuffer, face: VNFaceObservation) -> Float? {
+        guard let model = ensureAntiSpoofModelLoaded() else { return nil }
+        let base = CIImage(cvPixelBuffer: pixelBuffer)
+        let crop = NotchFaceUnlockMath.antiSpoofCropRect(
+            normalizedFaceBox: face.boundingBox,
+            imageWidth: base.extent.width,
+            imageHeight: base.extent.height
+        )
+        guard crop.width >= 16, crop.height >= 16 else { return nil }
+        let cropped = base
+            .cropped(to: crop)
+            .transformed(by: CGAffineTransform(translationX: -crop.origin.x, y: -crop.origin.y))
+            .transformed(by: CGAffineTransform(scaleX: 80.0 / crop.width, y: 80.0 / crop.height))
+
+        var patchBuffer: CVPixelBuffer?
+        let attrs: [String: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+        ]
+        guard CVPixelBufferCreate(
+            kCFAllocatorDefault, 80, 80, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &patchBuffer
+        ) == kCVReturnSuccess, let dstBuffer = patchBuffer else {
+            return nil
+        }
+        ciContext.render(
+            cropped,
+            to: dstBuffer,
+            bounds: CGRect(x: 0, y: 0, width: 80, height: 80),
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        guard let provider = try? MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: dstBuffer)]),
+              let prediction = try? model.prediction(from: provider),
+              let probs = prediction.featureValue(for: "probabilities")?.multiArrayValue,
+              probs.count >= 3 else {
+            return nil
+        }
+        if probs.dataType == .float32 {
+            return probs.dataPointer.assumingMemoryBound(to: Float.self)[1]
+        } else if probs.dataType == .float16 {
+            return Float(probs.dataPointer.assumingMemoryBound(to: Float16.self)[1])
+        }
+        return probs[1].floatValue
+    }
+
+    /// Samples mean unboosted linear RGB (`0...1`) directly from raw `CVPixelBuffer`
+    /// across nose bridge, left/right cheeks, and distant room background corners.
+    private static func samplePhotometricRegions(
+        in pixelBuffer: CVPixelBuffer,
+        face: VNFaceObservation
+    ) -> NotchFaceUnlockPhotometricSample? {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width >= 64, height >= 64 else { return nil }
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+
+        func meanRGB(normRect: CGRect) -> (r: Float, g: Float, b: Float) {
+            let x0 = max(0, min(width - 1, Int(normRect.minX * CGFloat(width))))
+            let x1 = max(x0 + 1, min(width, Int(normRect.maxX * CGFloat(width))))
+            // Vision normalized coordinates are bottom-up; CVPixelBuffer is top-down.
+            let y0 = max(0, min(height - 1, Int((1.0 - normRect.maxY) * CGFloat(height))))
+            let y1 = max(y0 + 1, min(height, Int((1.0 - normRect.minY) * CGFloat(height))))
+            let stepX = max(1, (x1 - x0) / 10)
+            let stepY = max(1, (y1 - y0) / 10)
+            var sr: Double = 0, sg: Double = 0, sb: Double = 0
+            var count = 0
+            var y = y0
+            while y < y1 {
+                let row = y * bytesPerRow
+                var x = x0
+                while x < x1 {
+                    let px = row + x * 4
+                    sb += Double(ptr[px])
+                    sg += Double(ptr[px + 1])
+                    sr += Double(ptr[px + 2])
+                    count += 1
+                    x += stepX
+                }
+                y += stepY
+            }
+            guard count > 0 else { return (0, 0, 0) }
+            let denom = Double(count) * 255.0
+            return (Float(sr / denom), Float(sg / denom), Float(sb / denom))
+        }
+
+        let box = face.boundingBox
+        let noseRect = CGRect(
+            x: box.minX + box.width * 0.40,
+            y: box.minY + box.height * 0.42,
+            width: box.width * 0.20,
+            height: box.height * 0.22
+        )
+        let leftCheekRect = CGRect(
+            x: box.minX + box.width * 0.14,
+            y: box.minY + box.height * 0.34,
+            width: box.width * 0.22,
+            height: box.height * 0.24
+        )
+        let rightCheekRect = CGRect(
+            x: box.minX + box.width * 0.64,
+            y: box.minY + box.height * 0.34,
+            width: box.width * 0.22,
+            height: box.height * 0.24
+        )
+        let topLeftBG = meanRGB(normRect: CGRect(x: 0.02, y: 0.80, width: 0.14, height: 0.16))
+        let topRightBG = meanRGB(normRect: CGRect(x: 0.84, y: 0.80, width: 0.14, height: 0.16))
+        let bg = (
+            r: (topLeftBG.r + topRightBG.r) * 0.5,
+            g: (topLeftBG.g + topRightBG.g) * 0.5,
+            b: (topLeftBG.b + topRightBG.b) * 0.5
+        )
+        return NotchFaceUnlockPhotometricSample(
+            nose: meanRGB(normRect: noseRect),
+            leftCheek: meanRGB(normRect: leftCheekRect),
+            rightCheek: meanRGB(normRect: rightCheekRect),
+            background: bg
+        )
     }
 
     func captureOutput(
@@ -1055,23 +1335,103 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
 
         case .unlock, .test:
             let score = NotchFaceUnlockMath.bestMatchScore(embedding: embedding, bank: enrolledBank)
-            if recognitionMode == .liveness {
+            if recognitionMode.requiresLiveness {
                 updateLivenessState(for: face)
             }
 
             if score >= recognitionMode.similarityThreshold {
+                // Run fast passive neural anti-spoof (MiniFASNetV2, ~2ms on ANE)
+                // across ALL tiers to block casual screen/print spoofs right away.
+                let passiveLiveProb = evaluatePassiveAntiSpoof(pixelBuffer: pixelBuffer, face: face)
+                if let liveProb = passiveLiveProb, liveProb < recognitionMode.passiveSpoofThreshold {
+                    consecutiveMatches = 0
+                    consecutiveSpoofRejects += 1
+                    if consecutiveSpoofRejects >= 5 {
+                        activeMode = .none
+                        onFlashChanged?(nil)
+                        onSpoofRejected?("Photo or screen detected")
+                    }
+                    return
+                }
+                consecutiveSpoofRejects = 0
                 consecutiveMatches += 1
+
+                // Randomized 3D screen-light reflection challenge (Balanced & Liveness).
+                if recognitionMode.usesScreenFlash, !flashChallengePassed {
+                    let rawLuma = Self.estimateCenterLuma(pixelBuffer)
+                    if flashHue == nil {
+                        // Adaptive outdoor sunlight fallback: when direct sunlight
+                        // washes out a 500-nit screen flash, rely on strong neural PAD
+                        // + tighter identity confidence so users aren't blocked outdoors.
+                        if rawLuma >= 0.76, (passiveLiveProb ?? 1.0) >= 0.68, score >= 0.52 {
+                            flashChallengePassed = true
+                        } else if let baseline = Self.samplePhotometricRegions(in: pixelBuffer, face: face),
+                                  let hue = NotchFaceUnlockFlashHue.allCases.randomElement() {
+                            flashBaseline = baseline
+                            flashAmbientLuma = rawLuma
+                            flashHue = hue
+                            flashStartedAt = Date()
+                            flashAttempts = 0
+                            let opacity = NotchFaceUnlockPhotometricMath.adaptiveOpacity(for: rawLuma)
+                            onFlashChanged?(NotchFaceUnlockFlashState(hue: hue, opacity: opacity))
+                            return
+                        }
+                    } else if let hue = flashHue,
+                              let baseline = flashBaseline,
+                              let started = flashStartedAt {
+                        let elapsed = Date().timeIntervalSince(started)
+                        // Wait ~85ms for display refresh + webcam exposure pipeline.
+                        guard elapsed >= 0.085 else { return }
+                        if let flashed = Self.samplePhotometricRegions(in: pixelBuffer, face: face) {
+                            let eval = NotchFaceUnlockPhotometricMath.evaluate(
+                                baseline: baseline,
+                                flashed: flashed,
+                                hue: hue,
+                                ambientLuma: flashAmbientLuma
+                            )
+                            flashAttempts += 1
+                            if eval.passed {
+                                flashChallengePassed = true
+                                flashHue = nil
+                                flashBaseline = nil
+                                flashStartedAt = nil
+                                onFlashChanged?(nil)
+                            } else if elapsed >= 0.42 || flashAttempts >= 6 {
+                                flashHue = nil
+                                flashBaseline = nil
+                                flashStartedAt = nil
+                                onFlashChanged?(nil)
+                                activeMode = .none
+                                onSpoofRejected?("3D reflection check failed")
+                                return
+                            } else {
+                                return
+                            }
+                        } else {
+                            return
+                        }
+                    }
+                }
             } else {
                 consecutiveMatches = 0
+                if flashHue != nil {
+                    flashHue = nil
+                    flashBaseline = nil
+                    flashStartedAt = nil
+                    onFlashChanged?(nil)
+                }
             }
 
-            guard consecutiveMatches >= recognitionMode.requiredConsecutiveMatches, livenessPassed else {
+            guard consecutiveMatches >= recognitionMode.requiredConsecutiveMatches,
+                  flashChallengePassed,
+                  livenessPassed else {
                 return
             }
 
             let latencyMs = max(1, Int(Date().timeIntervalSince(scanStartedAt) * 1000))
             let current = activeMode
             activeMode = .none
+            onFlashChanged?(nil)
             if current == .unlock {
                 onUnlockMatched?(score, latencyMs)
             } else {

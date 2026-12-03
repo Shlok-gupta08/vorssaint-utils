@@ -384,3 +384,30 @@ private struct FaceIDCheckmarkShape: Shape {
         return path
     }
 }
+
+/// Soft upper-screen chromatic shimmer used by Balanced & Liveness Face ID
+/// to cast a brief, randomized color pulse onto the user's face and verify 3D
+/// nose/cheek reflection against a flat photo or phone screen.
+struct NotchFaceUnlockFlashOverlayView: View {
+    let flash: NotchFaceUnlockFlashState
+
+    var body: some View {
+        let rgb = flash.hue.rgb
+        let tint = Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+        GeometryReader { proxy in
+            RadialGradient(
+                gradient: Gradient(stops: [
+                    .init(color: tint.opacity(flash.opacity), location: 0.0),
+                    .init(color: tint.opacity(flash.opacity * 0.80), location: 0.44),
+                    .init(color: tint.opacity(flash.opacity * 0.28), location: 0.78),
+                    .init(color: tint.opacity(0.0), location: 1.0),
+                ]),
+                center: UnitPoint(x: 0.5, y: 0.16),
+                startRadius: 24,
+                endRadius: max(proxy.size.width, proxy.size.height) * 0.72
+            )
+            .ignoresSafeArea()
+        }
+        .allowsHitTesting(false)
+    }
+}

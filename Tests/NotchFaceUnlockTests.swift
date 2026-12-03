@@ -17,6 +17,7 @@ enum NotchFaceUnlockTests {
         NotchFaceUnlockCompletionTests.run(suite)
         profilePersistenceContracts(suite)
         keychainSafetyContracts(suite)
+        antiSpoofAndCameraContracts(suite)
         modeContracts(suite)
     }
 
@@ -207,13 +208,89 @@ enum NotchFaceUnlockTests {
                      "silent Keychain reads suppress legacy login.keychain-db ACL modals")
     }
 
+    private static func antiSpoofAndCameraContracts(_ suite: TestSuite) {
+        // Hardware camera binding blocks OBS / virtual webcam drivers while allowing built-in Apple cameras.
+        suite.expect(NotchFaceUnlockCameraGuard.isVirtualCamera(
+                        modelID: "obs-virtualcam-device", localizedName: "OBS Virtual Camera", manufacturer: "OBS Project")
+                     && NotchFaceUnlockCameraGuard.isVirtualCamera(
+                        modelID: "com.snap.cmio", localizedName: "Snap Camera", manufacturer: "Snap")
+                     && !NotchFaceUnlockCameraGuard.isVirtualCamera(
+                        modelID: "FaceTime HD Camera (Built-in)", localizedName: "FaceTime HD Camera", manufacturer: "Apple Inc."),
+                     "hardware camera guard rejects virtual webcams and allows physical Apple cameras")
+
+        // MiniFASNetV2 2.7x crop stays cleanly clamped inside frame bounds.
+        let crop = NotchFaceUnlockMath.antiSpoofCropRect(
+            normalizedFaceBox: CGRect(x: 0.35, y: 0.30, width: 0.30, height: 0.35),
+            imageWidth: 640, imageHeight: 480
+        )
+        suite.expect(crop.minX >= 0 && crop.minY >= 0 && crop.maxX <= 640 && crop.maxY <= 480
+                     && crop.width > 192 && crop.height > 168,
+                     "MiniFASNetV2 2.7x crop expands around the face while clamping inside the frame")
+
+        // Photometric 3D reflection: real 3D face reflects randomized cyan pulse more on nose/cheeks than distant background.
+        let baseline = NotchFaceUnlockPhotometricSample(
+            nose: (0.40, 0.35, 0.32),
+            leftCheek: (0.38, 0.33, 0.30),
+            rightCheek: (0.38, 0.33, 0.30),
+            background: (0.20, 0.20, 0.20)
+        )
+        let realFlashed = NotchFaceUnlockPhotometricSample(
+            nose: (0.40, 0.41, 0.42),
+            leftCheek: (0.38, 0.37, 0.38),
+            rightCheek: (0.38, 0.37, 0.37),
+            background: (0.20, 0.205, 0.205)
+        )
+        let realEval = NotchFaceUnlockPhotometricMath.evaluate(
+            baseline: baseline, flashed: realFlashed, hue: .cyan, ambientLuma: 0.35
+        )
+        suite.expect(realEval.passed && realEval.score > 0.02,
+                     "a real 3D face reflecting the randomized cyan screen pulse passes photometric verification")
+
+        // Flat OLED phone screen replay: self-lit screen shows almost no shift along randomized hue.
+        let oledReplay = NotchFaceUnlockPhotometricSample(
+            nose: (0.401, 0.351, 0.321),
+            leftCheek: (0.381, 0.331, 0.301),
+            rightCheek: (0.381, 0.331, 0.301),
+            background: (0.201, 0.201, 0.201)
+        )
+        let oledEval = NotchFaceUnlockPhotometricMath.evaluate(
+            baseline: baseline, flashed: oledReplay, hue: .cyan, ambientLuma: 0.35
+        )
+        suite.expect(!oledEval.passed,
+                     "a flat self-lit phone screen with no correlated chromatic reflection is rejected")
+
+        // Flat glossy plane reflecting uniformly across both face and printed background is rejected.
+        let flatGlare = NotchFaceUnlockPhotometricSample(
+            nose: (0.40, 0.39, 0.39),
+            leftCheek: (0.38, 0.37, 0.37),
+            rightCheek: (0.38, 0.37, 0.37),
+            background: (0.20, 0.24, 0.24)
+        )
+        let glareEval = NotchFaceUnlockPhotometricMath.evaluate(
+            baseline: baseline, flashed: flatGlare, hue: .cyan, ambientLuma: 0.35
+        )
+        suite.expect(!glareEval.passed,
+                     "uniform planar reflection across face and background on a flat surface is rejected")
+
+        // Wrong color response (e.g. pre-recorded amber flash during randomized cyan challenge) fails.
+        let wrongColorEval = NotchFaceUnlockPhotometricMath.evaluate(
+            baseline: baseline, flashed: realFlashed, hue: .amber, ambientLuma: 0.35
+        )
+        suite.expect(!wrongColorEval.passed,
+                     "reflection that does not match the randomized screen-flash hue is rejected")
+    }
+
     private static func modeContracts(_ suite: TestSuite) {
-        suite.expect(NotchFaceUnlockMode.fast.requiredConsecutiveMatches == 2
-                     && NotchFaceUnlockMode.fast.similarityThreshold >= 0.45
-                     && NotchFaceUnlockMode.fast.scanTimeout <= 5.0,
-                     "Fast mode balances sub-second speed with solid cosine threshold and bounded LED timeout")
-        suite.expect(NotchFaceUnlockMode.liveness.scanTimeout >= NotchFaceUnlockMode.fast.scanTimeout,
-                     "Liveness mode grants enough scan window for a natural blink or head movement")
+        suite.expect(NotchFaceUnlockMode.allCases == [.fast, .balanced, .liveness],
+                     "Face Unlock offers three ordered tiers: Fast, Balanced, and Liveness")
+        suite.expect(!NotchFaceUnlockMode.fast.usesScreenFlash && !NotchFaceUnlockMode.fast.requiresLiveness
+                     && NotchFaceUnlockMode.balanced.usesScreenFlash && !NotchFaceUnlockMode.balanced.requiresLiveness
+                     && NotchFaceUnlockMode.liveness.usesScreenFlash && NotchFaceUnlockMode.liveness.requiresLiveness,
+                     "each protection tier layers strictly stronger defenses from Fast to Balanced to Liveness")
+        suite.expect(NotchFaceUnlockMode.fast.passiveSpoofThreshold < NotchFaceUnlockMode.balanced.passiveSpoofThreshold
+                     && NotchFaceUnlockMode.fast.scanTimeout < NotchFaceUnlockMode.balanced.scanTimeout
+                     && NotchFaceUnlockMode.balanced.scanTimeout < NotchFaceUnlockMode.liveness.scanTimeout,
+                     "Fast, Balanced, and Liveness scale spoof strictness and scan windows monotonically")
     }
 }
 

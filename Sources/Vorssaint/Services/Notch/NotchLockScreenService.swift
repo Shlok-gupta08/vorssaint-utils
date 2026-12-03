@@ -38,6 +38,7 @@ final class NotchLockScreenService {
     private var levelDismissWork: DispatchWorkItem?
     private var levelPanelHideWork: DispatchWorkItem?
     private var faceUnlockPanel: NotchLockScreenPanel?
+    private var faceUnlockFlashPanel: NotchLockScreenPanel?
     private var faceUnlockHideWork: DispatchWorkItem?
     private var faceUnlockHoverTimer: Timer?
     private var faceUnlockPolicy = NotchFaceUnlockTriggerPolicy()
@@ -79,6 +80,9 @@ final class NotchLockScreenService {
         Task { @MainActor [weak self] in
             NotchFaceUnlockService.shared.onStageChanged = { [weak self] stage in
                 self?.handleFaceUnlockStageChanged(stage)
+            }
+            NotchFaceUnlockService.shared.onFlashChanged = { [weak self] flash in
+                self?.handleFaceUnlockFlashChanged(flash)
             }
         }
     }
@@ -890,7 +894,43 @@ final class NotchLockScreenService {
         return zone.contains(mouse)
     }
 
+    private func handleFaceUnlockFlashChanged(_ flash: NotchFaceUnlockFlashState?) {
+        guard let flash, let space else {
+            dismissFaceUnlockFlashPanel()
+            return
+        }
+        let geometry = NotchService.shared.geometry
+        let screen = geometry.screen
+        guard screen.width > 0, screen.height > 0 else { return }
+        dismissFaceUnlockFlashPanel()
+        let panel = Self.makePanel(
+            frame: screen,
+            interactive: false,
+            content: NotchFaceUnlockFlashOverlayView(flash: flash)
+        )
+        space.add(panel)
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        // Keep the Dynamic Island Face ID overlay visually on top of the soft glow.
+        faceUnlockPanel?.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.045
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+        faceUnlockFlashPanel = panel
+    }
+
+    private func dismissFaceUnlockFlashPanel() {
+        guard let panel = faceUnlockFlashPanel else { return }
+        faceUnlockFlashPanel = nil
+        panel.alphaValue = 0
+        panel.orderOut(nil)
+        space?.remove(panel)
+    }
+
     private func stopFaceUnlock(dismissPanel: Bool, fadeOutOnUnlock: Bool = false) {
+        dismissFaceUnlockFlashPanel()
         faceUnlockHoverTimer?.invalidate()
         faceUnlockHoverTimer = nil
         cursorWasInNotchZone = false

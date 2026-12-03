@@ -2991,7 +2991,8 @@ final class NotchService: ObservableObject {
         expandedViewLayout = expanded ? NotchExpandedViewLayout(geometry: expandedGeometry, size: expandedSize) : nil
         let access = expandedQuickAccess
         let size = surfaceSize
-        let contentTransition = usesPillActivityDeck || fullscreenCompact ? NotchContentTransition.none
+        let contentTransition = (usesPillActivityDeck || fullscreenCompact) && transitionContent != .dismiss
+            ? NotchContentTransition.none
             : compactMusicTransition(transitionContent, animated: animated)
         windowHost?.animatesContentArrival = !noticeCanPresent || !geometry.isNotched || notice?.isLevelFeedback != true
         if captureControls == nil {

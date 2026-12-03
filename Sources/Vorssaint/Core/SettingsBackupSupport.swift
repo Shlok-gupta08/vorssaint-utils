@@ -149,6 +149,7 @@ enum SettingsBackupSupport {
         DefaultsKey.mediaImageWatermarkLogoPath,
         DefaultsKey.simulateUpdate,
         DefaultsKey.lastLaunchedAppVersion,
+        DefaultsKey.notchFaceUnlockWarningAcknowledged,
         DefaultsKey.updateShowcaseIntroVersion,
         DefaultsKey.updateShowcaseMediaOverride,
         DefaultsKey.unifiedScreenCaptureShortcutMigrated,

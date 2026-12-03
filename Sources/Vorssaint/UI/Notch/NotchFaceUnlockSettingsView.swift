@@ -14,8 +14,17 @@ struct NotchFaceUnlockSettingsCard: View {
     @AppStorage(DefaultsKey.notchFaceUnlockEnabled) private var enabled = false
     @AppStorage(DefaultsKey.notchFaceUnlockMode) private var modeRaw = NotchFaceUnlockMode.fast.rawValue
     @AppStorage(DefaultsKey.notchFaceUnlockAutoScan) private var autoScan = true
+    @AppStorage(DefaultsKey.notchFaceUnlockWarningAcknowledged) private var warningAcknowledged = false
+    @AppStorage(DefaultsKey.notchFaceUnlockAllowExternalCameras) private var allowExternalCameras = false
     @ObservedObject private var service = NotchFaceUnlockService.shared
     @State private var showEnrollSheet = false
+    @State private var showFirstTimeWarning = false
+    @State private var pendingWarningAction: PendingWarningAction?
+
+    private enum PendingWarningAction {
+        case enableFeature
+        case openSetup
+    }
 
     private var mode: NotchFaceUnlockMode {
         NotchFaceUnlockMode(rawValue: modeRaw) ?? .fast
@@ -42,17 +51,16 @@ struct NotchFaceUnlockSettingsCard: View {
                     Toggle("", isOn: Binding(
                         get: { enabled },
                         set: { newValue in
-                            enabled = newValue
-                            if newValue && !lockScreen {
-                                lockScreen = true
-                            }
-                            if !newValue {
-                                service.stopAll()
-                            } else {
-                                service.reloadStatus()
-                                if service.keychainNeedsAuthorization {
-                                    service.authorizeKeychainAccessOnDesktop()
+                            if newValue {
+                                if !warningAcknowledged {
+                                    pendingWarningAction = .enableFeature
+                                    showFirstTimeWarning = true
+                                } else {
+                                    activateFaceUnlock()
                                 }
+                            } else {
+                                enabled = false
+                                service.stopAll()
                             }
                         }
                     ))
@@ -60,13 +68,13 @@ struct NotchFaceUnlockSettingsCard: View {
                     .toggleStyle(.switch)
                 }
 
-                // Clear, honest security disclaimer
+                // Continuous, always-visible security disclaimer
                 HStack(alignment: .top, spacing: 9) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(.orange)
                         .padding(.top, 1)
-                    Text("Convenience feature only — uses your 2D camera, not hardware Secure Enclave Face ID. Your login password is stored locally in macOS Keychain (never synced to iCloud) and is only entered while the Mac is locked.")
+                    Text("Convenience feature only — uses your Mac's 2D camera, not hardware Secure Enclave or TrueDepth Face ID. Even with 3D screen-flash or liveness enabled, never rely on webcam unlock on shared or high-security Macs. Your login password is stored locally in macOS Keychain (never synced to iCloud) and entered only while locked.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -82,10 +90,10 @@ struct NotchFaceUnlockSettingsCard: View {
                 if enabled {
                     Divider()
 
-                    // Mode picker
-                    VStack(alignment: .leading, spacing: 6) {
+                    // 3-tier Protection Mode Selector with clear per-tier detection breakdown
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("Recognition Mode")
+                            Text("Protection Level")
                                 .font(.subheadline.weight(.medium))
                             Spacer()
                             Picker("", selection: $modeRaw) {
@@ -95,11 +103,53 @@ struct NotchFaceUnlockSettingsCard: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.segmented)
-                            .frame(maxWidth: 250)
+                            .frame(maxWidth: 270)
                         }
-                        Text(mode.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+
+                        // Detailed explanation card for the selected tier
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: tierIcon(for: mode))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(tierTint(for: mode))
+                                Text(mode.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(mode.tierSummary)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(tierTint(for: mode))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(tierTint(for: mode).opacity(0.14), in: Capsule())
+                                Spacer(minLength: 0)
+                            }
+
+                            Text(mode.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(mode.defenseHighlights, id: \.self) { bullet in
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Image(systemName: "checkmark.shield.fill")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(tierTint(for: mode))
+                                        Text(bullet)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(tierTint(for: mode).opacity(0.24), lineWidth: 0.75)
+                        }
                     }
 
                     // Auto-scan toggle
@@ -117,14 +167,34 @@ struct NotchFaceUnlockSettingsCard: View {
                             .toggleStyle(.switch)
                     }
 
+                    // Physical camera hardware binding
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Allow external physical webcams")
+                                .font(.subheadline.weight(.medium))
+                            Text("Built-in Mac camera is locked by default. Turn on for USB or Studio Display cameras — OBS and virtual camera software remain blocked.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $allowExternalCameras)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .onChange(of: allowExternalCameras) { _, _ in
+                                service.refreshCameraSelection()
+                            }
+                    }
+
                     Divider()
 
                     // Status & permission checklist
                     VStack(alignment: .leading, spacing: 8) {
                         statusRow(
-                            title: "Face Model",
+                            title: "On-Device AI Models",
                             ok: service.modelAvailable,
-                            okText: "SFace Ready (Neural Engine)",
+                            okText: service.antiSpoofModelAvailable
+                                ? "SFace + Anti-Spoof Ready (Neural Engine)"
+                                : "SFace Ready (Neural Engine)",
                             missingText: "Model Missing"
                         )
                         statusRow(
@@ -192,7 +262,12 @@ struct NotchFaceUnlockSettingsCard: View {
                     // Action bar
                     HStack(spacing: 10) {
                         Button {
-                            showEnrollSheet = true
+                            if !warningAcknowledged {
+                                pendingWarningAction = .openSetup
+                                showFirstTimeWarning = true
+                            } else {
+                                showEnrollSheet = true
+                            }
                         } label: {
                             Label(service.isEnrolled ? "Re-enroll / Password…" : "Set Up Face ID…", systemImage: "faceid")
                         }
@@ -206,7 +281,7 @@ struct NotchFaceUnlockSettingsCard: View {
                                     service.startLiveTest()
                                 }
                             } label: {
-                                Label(service.isTesting ? "Stop Test" : "Test Speed", systemImage: service.isTesting ? "stop.circle" : "bolt.fill")
+                                Label(service.isTesting ? "Stop Test" : "Test Recognition", systemImage: service.isTesting ? "stop.circle" : "bolt.fill")
                             }
                             .buttonStyle(.bordered)
                         }
@@ -225,8 +300,14 @@ struct NotchFaceUnlockSettingsCard: View {
 
                     if !service.testResultText.isEmpty {
                         HStack(spacing: 6) {
-                            Image(systemName: service.testResultText.hasPrefix("Matched") ? "checkmark.circle.fill" : "info.circle")
-                                .foregroundStyle(service.testResultText.hasPrefix("Matched") ? Color.green : Color.secondary)
+                            Image(systemName: service.testResultText.hasPrefix("Matched")
+                                  ? "checkmark.circle.fill"
+                                  : service.testResultText.hasPrefix("Blocked")
+                                  ? "shield.slash.fill" : "info.circle")
+                                .foregroundStyle(service.testResultText.hasPrefix("Matched")
+                                                 ? Color.green
+                                                 : service.testResultText.hasPrefix("Blocked")
+                                                 ? Color.orange : Color.secondary)
                             Text(service.testResultText)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -238,11 +319,60 @@ struct NotchFaceUnlockSettingsCard: View {
         .onAppear {
             service.reloadStatus()
         }
+        .sheet(isPresented: $showFirstTimeWarning) {
+            NotchFaceUnlockSecurityWarningSheet(
+                onCancel: {
+                    pendingWarningAction = nil
+                    showFirstTimeWarning = false
+                },
+                onAccept: {
+                    warningAcknowledged = true
+                    showFirstTimeWarning = false
+                    let action = pendingWarningAction
+                    pendingWarningAction = nil
+                    switch action {
+                    case .enableFeature:
+                        activateFaceUnlock()
+                    case .openSetup:
+                        showEnrollSheet = true
+                    case .none:
+                        break
+                    }
+                }
+            )
+        }
         .sheet(isPresented: $showEnrollSheet, onDismiss: {
             service.stopAll()
             service.reloadStatus()
         }) {
             NotchFaceUnlockEnrollmentSheet(service: service)
+        }
+    }
+
+    private func activateFaceUnlock() {
+        enabled = true
+        if !lockScreen {
+            lockScreen = true
+        }
+        service.reloadStatus()
+        if service.keychainNeedsAuthorization {
+            service.authorizeKeychainAccessOnDesktop()
+        }
+    }
+
+    private func tierIcon(for tier: NotchFaceUnlockMode) -> String {
+        switch tier {
+        case .fast: return "bolt.fill"
+        case .balanced: return "sparkles"
+        case .liveness: return "eye.fill"
+        }
+    }
+
+    private func tierTint(for tier: NotchFaceUnlockMode) -> Color {
+        switch tier {
+        case .fast: return .blue
+        case .balanced: return Color(red: 0.18, green: 0.80, blue: 0.56)
+        case .liveness: return .purple
         }
     }
 
@@ -270,6 +400,90 @@ struct NotchFaceUnlockSettingsCard: View {
                 Text(ok ? okText : missingText)
                     .font(.caption)
                     .foregroundStyle(ok ? Color.secondary : Color.orange)
+            }
+        }
+    }
+}
+
+/// Proper first-time security disclosure modal shown before Convenience Face ID
+/// can be turned on or enrolled for the first time.
+private struct NotchFaceUnlockSecurityWarningSheet: View {
+    let onCancel: () -> Void
+    let onAccept: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .frame(width: 44, height: 44)
+                    .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Before Enabling Convenience Face ID")
+                        .font(.title3.weight(.bold))
+                    Text("Please read how 2D camera unlock works on macOS.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                warningItem(
+                    icon: "camera.metering.spot",
+                    tint: .orange,
+                    title: "2D Webcam — Not Apple Hardware Face ID",
+                    body: "Macs do not have an infrared TrueDepth sensor or third-party Secure Enclave unlock API. Recognition uses your 2D webcam."
+                )
+                warningItem(
+                    icon: "shield.lefthalf.filled",
+                    tint: .blue,
+                    title: "Protection Tiers & Real-World Limits",
+                    body: "Balanced (3D screen-light reflection) and Liveness (blink/head turn) significantly raise protection against photos, phone screens, and virtual cameras, but no software-only webcam check matches Touch ID against a determined attacker."
+                )
+                warningItem(
+                    icon: "key.fill",
+                    tint: .green,
+                    title: "Local-Only Keychain Storage",
+                    body: "Your login password is stored strictly in this Mac's local Keychain (never synced to iCloud) and is only entered while the Mac is locked. Face embeddings stay privately on-device."
+                )
+                warningItem(
+                    icon: "person.2.slash.fill",
+                    tint: .red,
+                    title: "Recommended for Personal Desks Only",
+                    body: "Do not enable Convenience Face ID on shared, unattended, or high-security computers. Use Touch ID or your password instead."
+                )
+            }
+            .padding(14)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            HStack {
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("I Understand — Continue", action: onAccept)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 470)
+    }
+
+    private func warningItem(icon: String, tint: Color, title: String, body: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 24, height: 24)
+                .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(body)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

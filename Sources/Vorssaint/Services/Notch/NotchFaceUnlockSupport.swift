@@ -10,40 +10,102 @@ import Security
 /// Recognition speed vs anti-spoofing trade-off for convenience Face Unlock.
 enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     case fast
+    case balanced
     case liveness
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .fast: return "Fast (~0.5s)"
-        case .liveness: return "Liveness Check"
+        case .fast: return "Fast"
+        case .balanced: return "Balanced"
+        case .liveness: return "Liveness"
         }
     }
 
+    /// Relative speed vs security summary (no raw timings).
+    var tierSummary: String {
+        switch self {
+        case .fast: return "Fastest · Basic convenience"
+        case .balanced: return "More secure · Slightly slower"
+        case .liveness: return "Most secure · Slowest"
+        }
+    }
+
+    /// Clear, plain-language explanation of how this tier verifies your face.
     var subtitle: String {
         switch self {
         case .fast:
-            return "Instant sub-second match on wake or notch hover."
+            return "Matches your face right away using passive AI screen/photo spoof filtering and hardware camera lock (blocking virtual cameras). Quickest unlock, lowest spoof protection."
+        case .balanced:
+            return "No blinking or movement required. Briefly flashes a subtle, randomized color light from your screen and checks how it reflects across your nose, cheeks, and room background to tell a real 3D face apart from a flat photo or phone screen, paired with passive AI spoof filtering."
         case .liveness:
-            return "Requires a quick blink or slight head turn before unlocking."
+            return "Combines passive AI spoof filtering, randomized 3D screen-light reflection, and an active natural eye blink or gentle head turn check before unlocking. Strongest protection against photos and video replays."
+        }
+    }
+
+    /// Short bullet points highlighting active defenses for the selected tier.
+    var defenseHighlights: [String] {
+        switch self {
+        case .fast:
+            return [
+                "Physical hardware camera lock (blocks OBS & virtual webcams)",
+                "Passive AI print & screen recapture filter",
+            ]
+        case .balanced:
+            return [
+                "Physical hardware camera lock (blocks OBS & virtual webcams)",
+                "Passive AI print & screen recapture filter",
+                "Randomized 3D screen-light reflection check (no action needed)",
+            ]
+        case .liveness:
+            return [
+                "Physical hardware camera lock (blocks OBS & virtual webcams)",
+                "Passive AI print & screen recapture filter",
+                "Randomized 3D screen-light reflection check",
+                "Active natural blink or subtle head-turn verification",
+            ]
         }
     }
 
     /// Cosine similarity threshold against the enrolled SFace embedding bank.
-    /// OpenCV Zoo's official SFace cosine threshold is 0.363; 0.48 provides
-    /// strong rejection of non-enrolled faces while remaining fast in medium light.
+    /// OpenCV Zoo's official SFace cosine threshold is 0.363; 0.48–0.50 provides
+    /// strong rejection of non-enrolled faces while remaining reliable in medium light.
     var similarityThreshold: Float {
         switch self {
         case .fast: return 0.48
-        case .liveness: return 0.48
+        case .balanced: return 0.50
+        case .liveness: return 0.50
         }
+    }
+
+    /// Minimum MiniFASNetV2 real-face probability (`0...1`) required to pass passive PAD.
+    var passiveSpoofThreshold: Float {
+        switch self {
+        case .fast: return 0.38
+        case .balanced: return 0.52
+        case .liveness: return 0.52
+        }
+    }
+
+    /// Whether this tier performs the randomized chromatic screen-flash 3D check.
+    var usesScreenFlash: Bool {
+        switch self {
+        case .fast: return false
+        case .balanced, .liveness: return true
+        }
+    }
+
+    /// Whether this tier requires an active blink or head movement.
+    var requiresLiveness: Bool {
+        self == .liveness
     }
 
     /// Consecutive matched frames required before unlocking.
     var requiredConsecutiveMatches: Int {
         switch self {
         case .fast: return 2
+        case .balanced: return 2
         case .liveness: return 2
         }
     }
@@ -52,8 +114,138 @@ enum NotchFaceUnlockMode: String, CaseIterable, Identifiable {
     var scanTimeout: TimeInterval {
         switch self {
         case .fast: return 4.2
-        case .liveness: return 6.0
+        case .balanced: return 5.2
+        case .liveness: return 6.4
         }
+    }
+}
+
+/// Randomized chromatic hue used by the Balanced & Liveness screen-flash 3D check.
+enum NotchFaceUnlockFlashHue: CaseIterable, Equatable {
+    case cyan
+    case magenta
+    case amber
+
+    /// Linear RGB triple (`0...1`) displayed in the soft upper-screen pulse.
+    var rgb: (r: Double, g: Double, b: Double) {
+        switch self {
+        case .cyan: return (0.16, 0.92, 1.00)
+        case .magenta: return (1.00, 0.22, 0.84)
+        case .amber: return (1.00, 0.74, 0.14)
+        }
+    }
+
+    /// Signed chromatic projection for this hue: positive when a reflected pixel
+    /// shifts toward this exact randomized color rather than neutral exposure change.
+    func chromaticProjection(dr: Float, dg: Float, db: Float) -> Float {
+        switch self {
+        case .cyan:
+            return (dg + db) * 0.5 - dr
+        case .magenta:
+            return (dr + db) * 0.5 - dg
+        case .amber:
+            return (dr + dg) * 0.5 - db
+        }
+    }
+}
+
+/// Active screen-flash presentation state shared between the vision pipeline and UI.
+struct NotchFaceUnlockFlashState: Equatable {
+    let hue: NotchFaceUnlockFlashHue
+    let opacity: Double
+}
+
+/// Mean linear RGB (`0...1`) sampled in four regions of a raw webcam frame.
+struct NotchFaceUnlockPhotometricSample: Equatable {
+    let nose: (r: Float, g: Float, b: Float)
+    let leftCheek: (r: Float, g: Float, b: Float)
+    let rightCheek: (r: Float, g: Float, b: Float)
+    let background: (r: Float, g: Float, b: Float)
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.nose.r == rhs.nose.r && lhs.nose.g == rhs.nose.g && lhs.nose.b == rhs.nose.b
+            && lhs.leftCheek.r == rhs.leftCheek.r && lhs.leftCheek.g == rhs.leftCheek.g && lhs.leftCheek.b == rhs.leftCheek.b
+            && lhs.rightCheek.r == rhs.rightCheek.r && lhs.rightCheek.g == rhs.rightCheek.g && lhs.rightCheek.b == rhs.rightCheek.b
+            && lhs.background.r == rhs.background.r && lhs.background.g == rhs.background.g && lhs.background.b == rhs.background.b
+    }
+}
+
+/// Pure hardware camera filter blocking OBS and virtual camera extensions at the OS layer.
+enum NotchFaceUnlockCameraGuard {
+    private static let virtualTokens: [String] = [
+        "obs", "virtual", "snap camera", "manycam", "camtwist", "mmhmm",
+        "ndi", "loom", "epoccam", "droidcam", "iriun", "reincubate",
+        "camo", "splitcam", "streamlabs", "xsplit", "prism", "v4l", "cmio",
+        "ecamm", "screenflick", "finecam",
+    ]
+
+    static func isVirtualCamera(modelID: String, localizedName: String, manufacturer: String) -> Bool {
+        let combined = "\(modelID) \(localizedName) \(manufacturer)".lowercased()
+        return virtualTokens.contains { combined.contains($0) }
+    }
+}
+
+/// Pure photometric 3D reflection evaluation for randomized screen-flash anti-spoofing.
+enum NotchFaceUnlockPhotometricMath {
+    /// Scales flash opacity gently by ambient room brightness so it stays comfortable
+    /// in a dark room while producing a measurable tint in normal office lighting.
+    static func adaptiveOpacity(for ambientLuma: Float) -> Double {
+        let clamped = max(0, min(1, Double(ambientLuma)))
+        return 0.38 + clamped * 0.24
+    }
+
+    /// Evaluates whether a flashed frame shows genuine 3D chromatic reflection
+    /// along the randomized flash hue compared against the pre-flash baseline
+    /// and the distant room background.
+    static func evaluate(
+        baseline: NotchFaceUnlockPhotometricSample,
+        flashed: NotchFaceUnlockPhotometricSample,
+        hue: NotchFaceUnlockFlashHue,
+        ambientLuma: Float
+    ) -> (passed: Bool, score: Float) {
+        let noseShift = hue.chromaticProjection(
+            dr: flashed.nose.r - baseline.nose.r,
+            dg: flashed.nose.g - baseline.nose.g,
+            db: flashed.nose.b - baseline.nose.b
+        )
+        let leftShift = hue.chromaticProjection(
+            dr: flashed.leftCheek.r - baseline.leftCheek.r,
+            dg: flashed.leftCheek.g - baseline.leftCheek.g,
+            db: flashed.leftCheek.b - baseline.leftCheek.b
+        )
+        let rightShift = hue.chromaticProjection(
+            dr: flashed.rightCheek.r - baseline.rightCheek.r,
+            dg: flashed.rightCheek.g - baseline.rightCheek.g,
+            db: flashed.rightCheek.b - baseline.rightCheek.b
+        )
+        let bgShift = hue.chromaticProjection(
+            dr: flashed.background.r - baseline.background.r,
+            dg: flashed.background.g - baseline.background.g,
+            db: flashed.background.b - baseline.background.b
+        )
+
+        let faceShift = noseShift * 0.44 + (leftShift + rightShift) * 0.28
+        // Subtracting background shift cancels global auto-exposure/AWB drift
+        // AND catches flat screens where the displayed "background" lies on the
+        // same physical plane as the face.
+        let depthDifferential = faceShift - bgShift
+        // Real 3D noses/cheeks reflect slightly unevenly across angled surfaces
+        // compared to a uniform flat planar reflection.
+        let surfaceSpread = abs(noseShift - (leftShift + rightShift) * 0.5)
+            + abs(leftShift - rightShift) * 0.5
+
+        let score = depthDifferential + min(surfaceSpread, 0.03) * 0.25
+        // Required signal scales gently downward in brighter rooms where screen
+        // contribution is smaller relative to ambient illumination.
+        let requiredScore: Float = ambientLuma > 0.55 ? 0.0085 : 0.012
+        // By inverse-square falloff, a real 3D face near the display reflects
+        // substantially more screen tint than the distant room behind it.
+        let passesDepthRatio = bgShift <= 0.008 || faceShift >= bgShift * 1.45
+        let passed = faceShift > 0.0075
+            && depthDifferential > requiredScore * 0.72
+            && score >= requiredScore
+            && passesDepthRatio
+        return (passed, score)
     }
 }
 
@@ -298,6 +490,26 @@ enum NotchFaceUnlockMath {
             && box.midX >= 0.08 && box.midX <= 0.92
             && box.midY >= 0.08 && box.midY <= 0.92
     }
+
+    /// Computes the `2.7×` context crop rect in Core Image pixel coordinates
+    /// expected by `MiniFASNetV2` (`80×80` BGR input).
+    static func antiSpoofCropRect(
+        normalizedFaceBox: CGRect,
+        imageWidth: CGFloat,
+        imageHeight: CGFloat,
+        scale: CGFloat = 2.7
+    ) -> CGRect {
+        let bw = normalizedFaceBox.width * imageWidth
+        let bh = normalizedFaceBox.height * imageHeight
+        let cx = normalizedFaceBox.midX * imageWidth
+        let cy = normalizedFaceBox.midY * imageHeight
+        let clampedScale = min(scale, min((imageWidth - 1) / max(1, bw), (imageHeight - 1) / max(1, bh)))
+        let newW = max(16, bw * clampedScale)
+        let newH = max(16, bh * clampedScale)
+        let left = max(0, min(imageWidth - newW, cx - newW * 0.5))
+        let bottom = max(0, min(imageHeight - newH, cy - newH * 0.5))
+        return CGRect(x: left, y: bottom, width: min(newW, imageWidth - left), height: min(newH, imageHeight - bottom))
+    }
 }
 
 /// Locally persisted enrolled face embedding bank (stored with `0600` perms in
@@ -528,5 +740,9 @@ enum NotchFaceUnlockSupport {
 
     static func autoScanOnWake(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: DefaultsKey.notchFaceUnlockAutoScan)
+    }
+
+    static func allowExternalCameras(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: DefaultsKey.notchFaceUnlockAllowExternalCameras)
     }
 }
