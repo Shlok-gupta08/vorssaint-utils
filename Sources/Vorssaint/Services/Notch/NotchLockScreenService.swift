@@ -33,6 +33,7 @@ final class NotchLockScreenService {
     private var scene: [NotchLockScreenPanel] = []
     private var artExpandPanel: NotchLockScreenPanel?
     private var artExpandDismissWork: DispatchWorkItem?
+    private var unlockingArtExpandPanel: NotchLockScreenPanel?
     private var levelPanel: NotchLockScreenPanel?
     private var levelDismissWork: DispatchWorkItem?
     private var levelPanelHideWork: DispatchWorkItem?
@@ -474,7 +475,10 @@ final class NotchLockScreenService {
                     interactive: true,
                     content: NotchLockScreenArtExpandView(model: model, size: screenFrame.size)
                 )
-                (ensureSceneSpace() ?? space).add(panel)
+                // Keep expanded artwork/lyrics in the primary lock Space rather
+                // than `sceneSpace` so unlocking smoothly dissolves it out over
+                // the desktop while compact lock-screen widgets still vanish in 1 vsync.
+                space.add(panel)
                 panel.alphaValue = 1
                 panel.orderFrontRegardless()
                 artExpandPanel = panel
@@ -513,7 +517,7 @@ final class NotchLockScreenService {
                 self.artExpandDismissWork = nil
                 self.artExpandPanel = nil
                 panel.orderOut(nil)
-                (self.sceneSpace ?? self.space)?.remove(panel)
+                self.space?.remove(panel)
                 Task { @MainActor in NotchLyricsStore.shared.hide() }
             }
             artExpandDismissWork = work
@@ -583,6 +587,7 @@ final class NotchLockScreenService {
         let isNotched = geometry.isNotched
             && NSScreen.screens.contains(where: { $0.frame == geometry.screen && $0.safeAreaInsets.top > 0 })
         let bleed: CGFloat = isNotched ? NotchLockScreenLayout.islandTopBleed : 0
+        let restingSize = shownFrames.island?.frame.size ?? geometry.restingSize(showsContent: false)
         let islandWidth = shownFrames.island?.frame.width ?? 0
         let cameraWidth = shownFrames.island?.cameraWidth ?? geometry.bareCutout.width
         let cameraHeight = geometry.bareCutout.height
@@ -600,9 +605,12 @@ final class NotchLockScreenService {
             let y = geometry.screen.maxY - hudSize.height
             panelFrame = CGRect(x: x, y: y, width: hudSize.width, height: hudSize.height + bleed)
         } else {
-            let x = (geometry.screen.midX - hudSize.width / 2).rounded()
-            let y = geometry.screen.maxY - max(4, geometry.floatingDrop) - hudSize.height
-            panelFrame = CGRect(x: x, y: y, width: hudSize.width, height: hudSize.height)
+            let shadowPad: CGFloat = 18
+            let frameW = max(hudSize.width, restingSize.width) + shadowPad * 2
+            let frameH = max(hudSize.height, restingSize.height) + shadowPad * 2
+            let x = (geometry.screen.midX - frameW / 2).rounded()
+            let y = geometry.screen.maxY - max(4, geometry.floatingDrop) - frameH
+            panelFrame = CGRect(x: x, y: y, width: frameW, height: frameH)
         }
 
         levelPanelHideWork?.cancel()
@@ -618,6 +626,8 @@ final class NotchLockScreenService {
                 content: NotchLockScreenLevelHUD(
                     model: model,
                     geometry: geometry,
+                    floating: !isNotched,
+                    restingSize: restingSize,
                     width: hudSize.width,
                     cameraWidth: cameraWidth,
                     bleed: bleed
@@ -633,9 +643,9 @@ final class NotchLockScreenService {
             panel.alphaValue = 1
             panel.orderFrontRegardless()
         }
-        // Hide the resting padlock panel while the unified HUD panel owns the
-        // notch so its narrower-shoulder corners can never poke out behind.
-        if isNotched { island?.alphaValue = 0 }
+        // Hide the resting padlock island (both notched and floating capsule)
+        // while the unified HUD panel owns the top silhouette.
+        island?.alphaValue = 0
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let applyNotice = { [weak self] in
@@ -718,9 +728,9 @@ final class NotchLockScreenService {
             faceUnlockHideWork?.cancel()
             faceUnlockHideWork = nil
             ensureFaceUnlockPanel(in: space)
-            if NotchService.shared.geometry.isNotched {
-                island?.alphaValue = 0
-            }
+            // Hide the resting padlock island on both notched and floating displays
+            // so the Face ID overlay morphs cleanly from the exact same silhouette.
+            island?.alphaValue = 0
             let apply = { [weak self] in
                 guard let self else { return }
                 withAnimation(VorssaintMotion.spring(VorssaintMotion.openSpring, reduced: reduceMotion)) {
@@ -768,15 +778,16 @@ final class NotchLockScreenService {
         let isNotched = geometry.isNotched
             && NSScreen.screens.contains(where: { $0.frame == geometry.screen && $0.safeAreaInsets.top > 0 })
         let bleed: CGFloat = isNotched ? NotchLockScreenLayout.islandTopBleed : 0
+        let restingSize = shownFrames.island?.frame.size ?? geometry.restingSize(showsContent: false)
         let cameraWidth = shownFrames.island?.cameraWidth ?? geometry.bareCutout.width
         let cameraHeight = geometry.bareCutout.height
-        let expandedHeight: CGFloat = isNotched ? (cameraHeight + 142) : 168
+        let expandedHeight: CGFloat = isNotched ? (cameraHeight + 142) : 176
         let expandedShoulder = isNotched ? NotchLayout.shoulder(height: expandedHeight) : 0
         let restingWidth = shownFrames.island?.frame.width ?? (cameraWidth + NotchLockScreenLayout.islandWing * 2)
-        let targetBodyWidth = isNotched ? max(cameraWidth + 30, 184) : 168
-        let panelWidth = isNotched ? max(restingWidth, targetBodyWidth + expandedShoulder * 2) : 188
-        // Add horizontal room for the subtle ±9pt failure shake without clipping.
-        let shakeMargin: CGFloat = 14
+        let targetBodyWidth = isNotched ? max(cameraWidth + 30, 184) : 176
+        let panelWidth = isNotched ? max(restingWidth, targetBodyWidth + expandedShoulder * 2) : max(restingSize.width, 176)
+        // Add horizontal room for the subtle ±9pt failure shake + shadow without clipping.
+        let shakeMargin: CGFloat = 20
         let frameWidth = panelWidth + shakeMargin * 2
 
         let panelFrame: CGRect
@@ -803,6 +814,8 @@ final class NotchLockScreenService {
             content: NotchFaceUnlockOverlayView(
                 model: model,
                 geometry: geometry,
+                floating: !isNotched,
+                restingSize: restingSize,
                 panelWidth: panelWidth,
                 expandedHeight: expandedHeight,
                 cameraWidth: cameraWidth,
@@ -844,8 +857,21 @@ final class NotchLockScreenService {
         let geometry = NotchService.shared.geometry
         let screen = geometry.screen
         guard screen.width > 0, screen.height > 0 else { return false }
-        let islandWidth = shownFrames.island?.frame.width ?? (geometry.bareCutout.width + NotchLockScreenLayout.islandWing * 2)
-        let zoneWidth = max(islandWidth + 96, 360)
+        if let islandFrame = shownFrames.island?.frame {
+            // Works identically on notched MacBooks and non-notched floating
+            // capsules: expands around the padlock island and extends flush to
+            // the top edge of the display so flicking the cursor up activates Face ID.
+            let expandedWidth = max(islandFrame.width + 160, 360)
+            let minY = islandFrame.minY - 40
+            let zone = CGRect(
+                x: islandFrame.midX - expandedWidth / 2,
+                y: minY,
+                width: expandedWidth,
+                height: (screen.maxY + 12) - minY
+            )
+            return zone.contains(mouse)
+        }
+        let zoneWidth: CGFloat = 360
         let zoneHeight = max(geometry.bareCutout.height + 48, 84)
         let zone = CGRect(
             x: screen.midX - zoneWidth / 2,
@@ -974,17 +1000,16 @@ final class NotchLockScreenService {
         artExpandDismissWork?.cancel(); artExpandDismissWork = nil
         levelDismissWork?.cancel(); levelDismissWork = nil
         levelPanelHideWork?.cancel(); levelPanelHideWork = nil
-        // Hide the entire scene Space in one atomic WindowServer call first!
+        // Hide the compact widget Space atomically in 1 vsync so the small
+        // card and activity row never ghost over the unlocked desktop.
         sceneSpace?.setVisible(false)
-        let retiringScene = scene + [artExpandPanel].compactMap { $0 }
+        let retiringScene = scene
+        let retiringArt = artExpandPanel
         let retiringLevel = levelPanel
         scene = []
         artExpandPanel = nil
         levelPanel = nil
-        if model.artworkExpanded || model.lyricsExpanded || model.levelNotice != nil {
-            model.resetPresentation()
-            NotchLyricsStore.shared.hide()
-        }
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for panel in retiringScene {
@@ -999,6 +1024,52 @@ final class NotchLockScreenService {
         }
         CATransaction.commit()
         CATransaction.flush()
+
+        if let retiringArt, let space {
+            // Smoothly dissolve the full-screen artwork / lyrics view into the
+            // unlocked desktop instead of hard-cutting in a single frame.
+            beginArtExpandUnlockDissolve(panel: retiringArt, in: space, completion: nil)
+        } else if model.artworkExpanded || model.lyricsExpanded || model.levelNotice != nil {
+            model.resetPresentation()
+            NotchLyricsStore.shared.hide()
+        }
+    }
+
+    private func beginArtExpandUnlockDissolve(
+        panel: NotchLockScreenPanel,
+        in space: NotchOverlaySpace,
+        completion: (() -> Void)?
+    ) {
+        unlockingArtExpandPanel = panel
+        panel.ignoresMouseEvents = true
+        model.unlockingDissolve = true
+        model.lyricsExpanded = false
+        model.artworkExpanded = false
+        model.levelNotice = nil
+
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduce {
+            panel.alphaValue = 0
+            panel.orderOut(nil)
+            space.remove(panel)
+            if unlockingArtExpandPanel === panel { unlockingArtExpandPanel = nil }
+            model.unlockingDissolve = false
+            NotchLyricsStore.shared.hide()
+            completion?()
+            return
+        }
+
+        Self.dissolveOut(panel, duration: 0.34) { [weak self, weak panel] in
+            if let panel {
+                space.remove(panel)
+                if self?.unlockingArtExpandPanel === panel {
+                    self?.unlockingArtExpandPanel = nil
+                }
+            }
+            self?.model.unlockingDissolve = false
+            NotchLyricsStore.shared.hide()
+            completion?()
+        }
     }
 
     private func dismissArtExpandImmediately() {
@@ -1013,7 +1084,7 @@ final class NotchLockScreenService {
         artExpandPanel = nil
         panel.alphaValue = 0
         panel.orderOut(nil)
-        (sceneSpace ?? space)?.remove(panel)
+        space?.remove(panel)
     }
 
     private func startSources(_ gates: NotchLockScreenModel.Gates) {
@@ -1055,6 +1126,7 @@ final class NotchLockScreenService {
         presentationGeneration += 1
         let generation = presentationGeneration
         let scene = scene, island = island, artExpand = artExpandPanel, level = levelPanel
+        let inFlightUnlockArt = unlockingArtExpandPanel
         let retiringSceneSpace = sceneSpace
         releaseLockScreenWakeAssertion()
         artExpandDismissWork?.cancel()
@@ -1063,10 +1135,15 @@ final class NotchLockScreenService {
         levelDismissWork = nil
         levelPanelHideWork?.cancel()
         levelPanelHideWork = nil
-        if model.artworkExpanded || model.lyricsExpanded || model.levelNotice != nil
-            || model.playerDismissed || model.musicPersistenceExpired {
+        let shouldSmoothDissolveArt = unlocking && artExpand != nil
+        if !shouldSmoothDissolveArt && inFlightUnlockArt == nil,
+           (model.artworkExpanded || model.lyricsExpanded || model.levelNotice != nil
+            || model.playerDismissed || model.musicPersistenceExpired) {
             model.resetPresentation(resetDismissal: true)
             NotchLyricsStore.shared.hide()
+        } else if shouldSmoothDissolveArt {
+            model.playerDismissed = false
+            model.musicPersistenceExpired = false
         }
         self.scene = []
         self.artExpandPanel = nil
@@ -1074,19 +1151,24 @@ final class NotchLockScreenService {
         self.island = nil
         self.space = nil
         self.sceneSpace = nil
-        // Immediately hide the scene Space atomically, then remove and flush
-        // the song widget, expanded artwork, level HUD, and activity row so
-        // they never ghost over the unlocked desktop for even a single frame.
+        // Immediately hide the compact widget Space atomically so the small
+        // player card and activity row never ghost over the unlocked desktop.
         retiringSceneSpace?.setVisible(false)
-        let retiringScene = scene + [artExpand].compactMap { $0 }
-        let retiringAll = retiringScene + [level].compactMap { $0 }
+        let retiringImmediateArt = unlocking ? [] : [artExpand, inFlightUnlockArt].compactMap { $0 }
+        if !unlocking { self.unlockingArtExpandPanel = nil }
+        let retiringAll = scene + retiringImmediateArt + [level].compactMap { $0 }
         if !retiringAll.isEmpty {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            retiringScene.forEach {
+            scene.forEach {
                 $0.alphaValue = 0
                 $0.orderOut(nil)
                 (retiringSceneSpace ?? space).remove($0)
+            }
+            retiringImmediateArt.forEach {
+                $0.alphaValue = 0
+                $0.orderOut(nil)
+                space.remove($0)
             }
             if let level {
                 level.alphaValue = 0
@@ -1097,10 +1179,29 @@ final class NotchLockScreenService {
             CATransaction.flush()
         }
         retiringSceneSpace?.close()
+
+        if shouldSmoothDissolveArt, let artExpand {
+            if island == nil {
+                beginArtExpandUnlockDissolve(panel: artExpand, in: space) { [weak self] in
+                    self?.recycle(space)
+                }
+                return
+            } else {
+                beginArtExpandUnlockDissolve(panel: artExpand, in: space, completion: nil)
+            }
+        }
+
         guard unlocking, let island else {
             island?.orderOut(nil)
             if let island { space.remove(island) }
-            recycle(space)
+            if !unlocking || inFlightUnlockArt == nil {
+                recycle(space)
+            } else {
+                // Keep Space alive briefly until the in-flight unlock dissolve finishes.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
+                    self?.recycle(space)
+                }
+            }
             return
         }
         withAnimation(VorssaintMotion.microSpring) {
@@ -1135,6 +1236,17 @@ final class NotchLockScreenService {
                 completion()
             })
         }
+    }
+
+    private static func dissolveOut(_ panel: NSPanel, duration: TimeInterval, completion: @escaping () -> Void) {
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = VorssaintMotion.smoothTiming
+            panel.animator().alphaValue = 0
+        }, completionHandler: {
+            panel.orderOut(nil)
+            completion()
+        })
     }
 
     private static func makePanel<Content: View>(frame: CGRect, interactive: Bool = false,

@@ -35,6 +35,7 @@ enum NotchLockLifecycleTests {
     }
     final class NotchLockScreenPanel {
         var alphaValue: CGFloat = 1
+        var ignoresMouseEvents = false
         var hidden = false
         func orderOut(_ sender: Any?) { hidden = true }
     }
@@ -61,12 +62,14 @@ enum NotchLockLifecycleTests {
         var playedWhileLocked = false
         var artworkExpanded = false
         var lyricsExpanded = false
+        var unlockingDissolve = false
         var playerDismissed = false
         var musicPersistenceExpired = false
         var levelNotice: Bool?
         mutating func resetPresentation(resetDismissal: Bool = false) {
             artworkExpanded = false
             lyricsExpanded = false
+            unlockingDissolve = false
             levelNotice = nil
             if resetDismissal {
                 playerDismissed = false
@@ -80,6 +83,7 @@ enum NotchLockLifecycleTests {
         var scene: [NotchLockScreenPanel] = []
         var artExpandPanel: NotchLockScreenPanel?
         var artExpandDismissWork: DispatchWorkItem?
+        var unlockingArtExpandPanel: NotchLockScreenPanel?
         var levelPanel: NotchLockScreenPanel?
         var levelDismissWork: DispatchWorkItem?
         var levelPanelHideWork: DispatchWorkItem?
@@ -105,6 +109,28 @@ enum NotchLockLifecycleTests {
         func stopEarlyUnlockWatch() { earlyUnlockStops += 1 }
         func stopFaceUnlock(dismissPanel: Bool) {}
         func releaseLockScreenWakeAssertion() { wakeAssertionReleases += 1 }
+        func beginArtExpandUnlockDissolve(
+            panel: NotchLockScreenPanel,
+            in space: NotchOverlaySpace,
+            completion: (() -> Void)?
+        ) {
+            unlockingArtExpandPanel = panel
+            panel.ignoresMouseEvents = true
+            model.unlockingDissolve = true
+            model.lyricsExpanded = false
+            model.artworkExpanded = false
+            let work = DispatchWorkItem { [weak self] in
+                panel.orderOut(nil)
+                space.remove(panel)
+                if self?.unlockingArtExpandPanel === panel {
+                    self?.unlockingArtExpandPanel = nil
+                }
+                self?.model.unlockingDissolve = false
+                NotchLyricsStore.shared.hide()
+                completion?()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
+        }
         func showScene(in space: NotchOverlaySpace, frames: Frames, gates: NotchLockScreenModel.Gates) {
             shownScenes += 1
             scene = [NotchLockScreenPanel()]
@@ -155,8 +181,13 @@ enum NotchLockLifecycleTests {
         service.island = island
         service.wasLocked = false
         service.hide(unlocking: true, stopsSources: false)
-        suite.expect(widget.hidden && expandedArt.hidden && !service.model.artworkExpanded && !service.model.lyricsExpanded,
-                     "unlocking immediately removes the song widget and expanded artwork without flashing over the desktop")
+        suite.expect(widget.hidden && !expandedArt.hidden && expandedArt.ignoresMouseEvents
+                     && !service.model.artworkExpanded && !service.model.lyricsExpanded
+                     && service.model.unlockingDissolve,
+                     "unlocking removes compact widgets immediately while starting a smooth non-blocking dissolve for expanded artwork/lyrics")
+        DispatchQueue.main.advance(0.35)
+        suite.expect(expandedArt.hidden && !service.model.unlockingDissolve,
+                     "expanded artwork/lyrics finishes dissolving out cleanly after the unlock transition")
         let relock = NotchOverlaySpace(absoluteLevel: 400, initiallyVisible: true)!
         service.space = relock
         service.wasLocked = true

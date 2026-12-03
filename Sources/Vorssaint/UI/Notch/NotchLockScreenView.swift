@@ -25,6 +25,7 @@ final class NotchLockScreenModel: ObservableObject {
     @Published var islandRetracted = false
     @Published var artworkExpanded = false
     @Published var lyricsExpanded = false
+    @Published var unlockingDissolve = false
     @Published var playerDismissed = false
     @Published var musicPersistenceExpired = false
     @Published var levelNotice: NotchNotice?
@@ -46,12 +47,14 @@ final class NotchLockScreenModel: ObservableObject {
 
     func expandArtwork() {
         guard !artworkExpanded else { return }
+        unlockingDissolve = false
         artworkExpanded = true
         onArtworkExpandChanged?(true)
     }
 
     func collapseArtwork() {
         guard artworkExpanded || lyricsExpanded else { return }
+        unlockingDissolve = false
         lyricsExpanded = false
         artworkExpanded = false
         onArtworkExpandChanged?(false)
@@ -60,6 +63,7 @@ final class NotchLockScreenModel: ObservableObject {
     func resetPresentation(resetDismissal: Bool = false) {
         artworkExpanded = false
         lyricsExpanded = false
+        unlockingDissolve = false
         levelNotice = nil
         faceUnlockStage = .idle
         if resetDismissal {
@@ -695,9 +699,11 @@ struct NotchLockScreenArtExpandView: View {
                 Spacer(minLength: 8)
 
                 if let playback = music.playback, model.showsMusic(playback) {
+                    let dismissScale: CGFloat = model.unlockingDissolve ? 0.94 : 0.86
+                    let dismissOffsetY: CGFloat = model.unlockingDissolve ? -14 : 64
                     mainStage(playback)
-                        .scaleEffect(presented || reduceMotion ? 1 : 0.86)
-                        .offset(y: presented || reduceMotion ? 0 : 64)
+                        .scaleEffect(presented || reduceMotion ? 1 : dismissScale)
+                        .offset(y: presented || reduceMotion ? 0 : dismissOffsetY)
                         .opacity(presented ? 1 : 0)
                 }
 
@@ -728,6 +734,10 @@ struct NotchLockScreenArtExpandView: View {
             guard !expanded, presented else { return }
             if reduceMotion {
                 presented = false
+            } else if model.unlockingDissolve {
+                withAnimation(.easeOut(duration: 0.30)) {
+                    presented = false
+                }
             } else {
                 withAnimation(VorssaintMotion.collapseSpring) {
                     presented = false
@@ -1141,6 +1151,8 @@ private final class NotchNativeLockScreenClockNSView: NSView {
 struct NotchLockScreenLevelHUD: View {
     @ObservedObject var model: NotchLockScreenModel
     let geometry: NotchGeometry
+    let floating: Bool
+    let restingSize: CGSize
     let width: CGFloat
     let cameraWidth: CGFloat
     let bleed: CGFloat
@@ -1151,7 +1163,7 @@ struct NotchLockScreenLevelHUD: View {
         let notice = model.levelNotice
         let visible = notice != nil
         return ZStack(alignment: .top) {
-            if geometry.isNotched {
+            if !floating {
                 let cameraHeight = geometry.bareCutout.height
                 let expandedHeight = geometry.underNotchLevelSize.height
                 let activeHeight = visible ? expandedHeight : cameraHeight
@@ -1213,12 +1225,34 @@ struct NotchLockScreenLevelHUD: View {
                 .clipShape(NotchLockScreenIslandShape(radius: radius, bleed: bleed))
                 .frame(width: width, height: expandedHeight + bleed, alignment: .top)
                 .animation(VorssaintMotion.spring(visible ? VorssaintMotion.openSpring : VorssaintMotion.closeSpring, reduced: reduceMotion), value: visible)
-            } else if let notice {
-                let size = geometry.notice
-                NotchCapsuleNoticeView(notice: notice, geometry: geometry, size: size)
-                    .frame(width: size.width, height: size.height)
-                    .background(.black, in: Capsule())
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
+            } else {
+                let targetSize = geometry.notice
+                let pillWidth = max(56, restingSize.width)
+                let pillHeight = max(28, restingSize.height)
+                let activeWidth = visible ? targetSize.width : pillWidth
+                let activeHeight = visible ? targetSize.height : pillHeight
+                ZStack {
+                    if let notice {
+                        NotchCapsuleNoticeView(notice: notice, geometry: geometry, size: targetSize)
+                            .frame(width: targetSize.width, height: targetSize.height)
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.88)))
+                    } else {
+                        Image(systemName: model.padlockOpen ? "lock.open.fill" : "lock.fill")
+                            .font(.system(size: min(13, pillHeight * 0.42), weight: .semibold))
+                            .foregroundStyle(.white)
+                            .transition(.opacity)
+                    }
+                }
+                .frame(width: activeWidth, height: activeHeight)
+                .background(.black, in: Capsule())
+                .clipShape(Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(.white.opacity(visible ? 0.14 : 0.08), lineWidth: 0.75)
+                }
+                .shadow(color: .black.opacity(visible ? 0.42 : 0.24), radius: visible ? 16 : 8, y: visible ? 8 : 3)
+                .frame(width: targetSize.width, height: max(targetSize.height, pillHeight), alignment: .top)
+                .animation(VorssaintMotion.spring(visible ? VorssaintMotion.openSpring : VorssaintMotion.closeSpring, reduced: reduceMotion), value: visible)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

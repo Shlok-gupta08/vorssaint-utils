@@ -13,6 +13,8 @@ import SwiftUI
 struct NotchFaceUnlockOverlayView: View {
     @ObservedObject var model: NotchLockScreenModel
     let geometry: NotchGeometry
+    let floating: Bool
+    let restingSize: CGSize
     let panelWidth: CGFloat
     let expandedHeight: CGFloat
     let cameraWidth: CGFloat
@@ -35,7 +37,7 @@ struct NotchFaceUnlockOverlayView: View {
         }()
 
         return ZStack(alignment: .top) {
-            if geometry.isNotched {
+            if !floating {
                 let cameraHeight = geometry.bareCutout.height
                 let activeHeight = expanded ? expandedHeight : cameraHeight
                 let expandedShoulder = NotchLayout.shoulder(height: expandedHeight)
@@ -88,29 +90,51 @@ struct NotchFaceUnlockOverlayView: View {
                     value: expanded
                 )
             } else {
-                let side: CGFloat = expanded ? 168 : 44
-                let corner: CGFloat = expanded ? 38 : 22
+                // Non-notched / floating Dynamic Island: seamlessly morphs from the
+                // exact resting floating padlock capsule into an iPhone-style
+                // continuous black rounded square (`176×176`, corner radius `42`).
+                let pillWidth = max(56, restingSize.width)
+                let pillHeight = max(28, restingSize.height)
+                let activeWidth: CGFloat = expanded ? expandedHeight : pillWidth
+                let activeHeight: CGFloat = expanded ? expandedHeight : pillHeight
+                let corner: CGFloat = expanded ? 42 : pillHeight / 2
+
                 ZStack {
                     if expanded {
                         faceIDContent(stage: stage, isMatched: isMatched, isFailed: isFailed)
+                            .padding(.top, 8)
                             .transition(
                                 reduceMotion
                                 ? .opacity
-                                : .opacity.combined(with: .scale(scale: 0.72))
+                                : .opacity.combined(with: .scale(scale: 0.68))
                             )
+                    } else {
+                        Image(systemName: model.padlockOpen ? "lock.open.fill" : "lock.fill")
+                            .font(.system(size: min(13, pillHeight * 0.42), weight: .semibold))
+                            .foregroundStyle(.white)
+                            .transition(.opacity)
                     }
                 }
-                .frame(width: side, height: side)
+                .frame(width: activeWidth, height: activeHeight)
                 .background(.black, in: RoundedRectangle(cornerRadius: corner, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
                         .strokeBorder(
-                            (isFailed ? faceIDError : faceIDGreen).opacity(expanded ? 0.24 : 0),
+                            LinearGradient(
+                                colors: [
+                                    .white.opacity(expanded ? 0.16 : 0.08),
+                                    (isFailed ? faceIDError : faceIDGreen).opacity(expanded ? 0.28 : 0.0),
+                                    .white.opacity(expanded ? 0.06 : 0.04),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
                             lineWidth: 0.75
                         )
                 }
-                .shadow(color: .black.opacity(expanded ? 0.55 : 0), radius: 24, y: 12)
-                .opacity(expanded ? 1 : 0)
+                .shadow(color: .black.opacity(expanded ? 0.52 : 0.28), radius: expanded ? 24 : 10, y: expanded ? 12 : 4)
+                .frame(width: panelWidth, height: expandedHeight, alignment: .top)
                 .offset(x: shakeOffset(phase: shakePhase))
                 .animation(
                     VorssaintMotion.spring(expanded ? VorssaintMotion.openSpring : VorssaintMotion.closeSpring, reduced: reduceMotion),

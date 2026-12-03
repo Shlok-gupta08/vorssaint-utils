@@ -15,6 +15,8 @@ struct FeatureHubSettings: View {
     @ObservedObject private var router = SettingsRouter.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tab: Tab = .features
+    @State private var searchQuery = ""
+    @FocusState private var searchFocused: Bool
     @State private var confirmingPreset: FeaturePreset?
     /// Tracks the feature-target request currently being revealed, so a
     /// delayed retry from an older request cannot act after a newer one has
@@ -78,20 +80,25 @@ struct FeatureHubSettings: View {
                     restartCard
                 }
                 if tab == .features {
-                    summaryCard
-                    neverUsedCard
-                    dynamicIslandCard
-                    presetsCard
-                    ForEach(FeatureGroup.allCases.filter { $0 != .dynamicIsland }, id: \.self) { group in
-                        groupCard(group)
+                    featureSearchBar
+                    if isSearching {
+                        filteredFeatureResults
+                    } else {
+                        summaryCard
+                        neverUsedCard
+                        dynamicIslandCard
+                        presetsCard
+                        ForEach(FeatureGroup.allCases.filter { $0 != .dynamicIsland }, id: \.self) { group in
+                            groupCard(group)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(hub.footerNote)
+                            Text(hub.energyHelp)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(hub.footerNote)
-                        Text(hub.energyHelp)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 } else {
                     SettingsCard {
                         PermissionsPortalSections(hub: hub)
@@ -127,6 +134,7 @@ struct FeatureHubSettings: View {
         router.consumeFeatureTarget(id: request.id)
         revealID = request.id
         if tab == .permissions { tab = .features }
+        if !searchQuery.isEmpty { searchQuery = "" }
         if request.feature.group == .dynamicIsland {
             if request.feature != .notch { islandExtensionsExpanded = true }
         } else {
@@ -168,6 +176,140 @@ struct FeatureHubSettings: View {
         } else {
             withAnimation(.easeOut(duration: 0.25)) {
                 highlightedFeature = nil
+            }
+        }
+    }
+
+    private var trimmedSearchQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var searchTokens: [String] {
+        trimmedSearchQuery
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+    }
+
+    private var isSearching: Bool { !searchTokens.isEmpty }
+
+    private func matchingFeatures(in group: FeatureGroup) -> [AppFeature] {
+        let tokens = searchTokens
+        let members = AppFeature.features(in: group)
+        guard !tokens.isEmpty else { return members }
+        let groupName = groupTitle(group)
+        let s = l10n.s
+        return members.filter { feature in
+            let title = feature.hubTitle(s, hub: hub)
+            let desc = feature.hubDescription(hub)
+            let raw = feature.rawValue
+            return tokens.allSatisfy { token in
+                title.localizedStandardContains(token)
+                    || desc.localizedStandardContains(token)
+                    || groupName.localizedStandardContains(token)
+                    || raw.localizedStandardContains(token)
+            }
+        }
+    }
+
+    private var totalMatchingFeatureCount: Int {
+        FeatureGroup.allCases.reduce(0) { $0 + matchingFeatures(in: $1).count }
+    }
+
+    private var featureSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            TextField("Search features…", text: $searchQuery)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+                .accessibilityLabel("Search features")
+
+            if isSearching {
+                let count = totalMatchingFeatureCount
+                Text(count == 1 ? "1 match" : "\(count) matches")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        searchQuery = ""
+                    }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.secondary.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(searchFocused ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var filteredFeatureResults: some View {
+        let matchedGroups: [(group: FeatureGroup, features: [AppFeature])] = FeatureGroup.allCases.compactMap { group in
+            let matches = matchingFeatures(in: group)
+            return matches.isEmpty ? nil : (group, matches)
+        }
+
+        if matchedGroups.isEmpty {
+            SettingsCard {
+                VStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text("No features matching \"\(trimmedSearchQuery)\"")
+                        .font(.headline)
+                    Text("Try searching by feature name, category, or keyword such as Dynamic Island, Lyrics, Clipboard, or Audio.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 360)
+                    Button("Clear Search") {
+                        searchQuery = ""
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 18)
+            }
+        } else {
+            ForEach(matchedGroups, id: \.group) { entry in
+                let installed = entry.features.filter(\.isAvailable).count
+                SettingsCard {
+                    groupHeader(entry.group, installed: installed, total: entry.features.count)
+                    VStack(spacing: 0) {
+                        ForEach(entry.features, id: \.self) { feature in
+                            FeatureHubRow(
+                                feature: feature,
+                                hub: hub,
+                                isHighlighted: highlightedFeature == feature
+                            )
+                            .id(feature)
+                            if feature != entry.features.last {
+                                Divider().padding(.leading, 8)
+                            }
+                        }
+                    }
+                }
+                .id(entry.group)
             }
         }
     }
