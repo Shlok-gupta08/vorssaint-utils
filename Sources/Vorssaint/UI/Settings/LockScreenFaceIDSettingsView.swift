@@ -87,7 +87,7 @@ struct LockScreenFaceIDSettingsView: View {
                             icon: "sparkles.tv",
                             tint: .purple,
                             title: "Screen Saver",
-                            detail: "Recognizes your face over the screen saver with the same Face ID animation. A match dismisses the saver and unlocks if needed. Uses the auto-scan preference above; after a deliberate lock, hover over the notch or floating island."
+                            detail: "Matches Lock Screen behavior: scans automatically on wake or lid open, and activates on hover over the notch or floating island while the screen saver is running."
                         )
                     }
                 }

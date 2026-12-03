@@ -126,9 +126,10 @@ struct NotchFaceUnlockTriggerPolicy: Equatable {
     }
 
     func shouldAutoScanOnScreenSaver(autoScanEnabled: Bool) -> Bool {
-        // An idle saver can recognize the returning user. A saver started by
-        // a deliberate lock must retain the same hover-to-unlock hold.
-        autoScanEnabled && !deliberatelyLocked
+        // Mirror Lock Screen behavior: starting a screen saver while awake never
+        // auto-unlocks immediately in the user's face. Face ID auto-scans on
+        // wake/lid open (`shouldAutoScanOnWake`) or on notch/island hover.
+        false
     }
 
     func shouldScanOnNotchHover(

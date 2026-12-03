@@ -109,7 +109,8 @@ final class NotchLockScreenService {
         let startingScreenSaver = session.showsScreenSaver && !isScreenSaver
         let leavingFaceUnlockSurface = !(session.showsLockScreen || session.showsScreenSaver)
         let sleepingNow = session.sleeping || session.displaysSleeping
-        let wakingFromSleepOrLid = session.showsLockScreen && wasSleepingOrDisplayOff && !sleepingNow
+        let wakingFromSleepOrLid = (session.showsLockScreen || session.showsScreenSaver)
+            && wasSleepingOrDisplayOff && !sleepingNow
 
         wasLocked = session.locked
         if sleepingNow {
@@ -157,10 +158,8 @@ final class NotchLockScreenService {
             startFaceUnlockHoverWatch()
             if startingScreenSaver {
                 Task { @MainActor in NotchFaceUnlockService.shared.prewarmModel() }
-                if faceUnlockPolicy.shouldAutoScanOnScreenSaver(autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
-                    triggerFaceUnlock(reason: .screenSaver)
-                }
-            } else if wakingFromSleepOrLid {
+            }
+            if wakingFromSleepOrLid {
                 if faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
                     triggerFaceUnlock(reason: .wake)
                 }
@@ -940,12 +939,15 @@ final class NotchLockScreenService {
         sawLoginWindowOnScreen = Self.isLoginWindowFullScreenOpaque()
 
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            guard let self, self.space != nil, !self.isScreenSaver else { return }
-            let sessionLocked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool
-            if sessionLocked == false {
-                self.dismissSceneForUnlock()
-                return
+            guard let self, self.space != nil else { return }
+            if self.wasLocked {
+                let sessionLocked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool
+                if sessionLocked == false {
+                    self.dismissSceneForUnlock()
+                    return
+                }
             }
+            guard !self.isScreenSaver else { return }
             // The saver-to-login transition and Face ID password submission
             // can briefly hide loginwindow. Keep the scan alive until the
             // actual session unlock instead of treating that flicker as one.

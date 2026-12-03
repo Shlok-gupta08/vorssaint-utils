@@ -311,18 +311,33 @@ final class NotchFaceUnlockService: ObservableObject {
     private func dismissScreenSaverAfterMatch(generation: Int) {
         guard AXIsProcessTrusted(), NotchService.shared.faceUnlockSurface != nil else { return }
         if NotchService.shared.faceUnlockSurface == .screenSaver {
-            // Wake the saver with pointer activity at its current position.
-            // Never send a dismissal key that could land in a password field
-            // or in the foreground app when no password is required.
-            guard let location = CGEvent(source: nil)?.location,
-                  let source = CGEventSource(stateID: .hidSystemState),
-                  let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
-                                      mouseCursorPosition: location, mouseButton: .left) else { return }
-            event.post(tap: .cghidEventTap)
+            // Wake/dismiss ScreenSaverEngine with a real non-zero pointer delta
+            // (zero-delta mouseMoved to the same pixel is ignored by macOS) and
+            // restore the cursor immediately. Never send a character key that
+            // could land in a password field or foreground app.
+            if let location = CGEvent(source: nil)?.location,
+               let source = CGEventSource(stateID: .hidSystemState) {
+                let nudged = CGPoint(x: location.x + 3, y: location.y + 1)
+                if let moveOut = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                         mouseCursorPosition: nudged, mouseButton: .left) {
+                    moveOut.setIntegerValueField(.mouseEventDeltaX, value: 3)
+                    moveOut.setIntegerValueField(.mouseEventDeltaY, value: 1)
+                    moveOut.post(tap: .cghidEventTap)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
+                    if let moveBack = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                              mouseCursorPosition: location, mouseButton: .left) {
+                        moveBack.setIntegerValueField(.mouseEventDeltaX, value: -3)
+                        moveBack.setIntegerValueField(.mouseEventDeltaY, value: -1)
+                        moveBack.post(tap: .cghidEventTap)
+                    }
+                }
+            }
         }
-        // Allow the saver to yield to loginwindow before typing anything.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.completeScreenSaverMatch(generation: generation, attemptsRemaining: 20)
+        // Give macOS a brief beat to reveal loginwindow's password field or
+        // dismiss an unlocked screen saver before completing.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+            self?.completeScreenSaverMatch(generation: generation, attemptsRemaining: 7)
         }
     }
 
@@ -337,6 +352,12 @@ final class NotchFaceUnlockService: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                 self?.completeScreenSaverMatch(generation: generation, attemptsRemaining: attemptsRemaining - 1)
             }
+        } else if surface == .screenSaver, Self.isScreenLocked() {
+            // On macOS 14+ (Sonoma/Sequoia/Tahoe), the aerial Screen Saver IS
+            // the Lock Screen and often keeps `screenSaverRunning == true` until
+            // the password unlocks the Mac. The pointer nudge above has already
+            // focused loginwindow's password field, so submit the password now.
+            injectStoredPasswordIfLocked()
         } else {
             finishUnlockFailure(reason: "Try again on the lock screen")
         }
