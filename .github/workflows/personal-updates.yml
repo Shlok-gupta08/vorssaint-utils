@@ -40,6 +40,14 @@ jobs:
           ./build.sh --dev --optimized
           hdiutil create -volname 'Vorssaint Developer' -srcfolder build/stage.noindex -format UDZO dist/personal/Vorssaint-Developer.dmg
           hdiutil verify dist/personal/Vorssaint-Developer.dmg
+      - name: Save verified update packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: personal-update-${{ github.sha }}
+          path: dist/personal/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
       - name: Publish complete update
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,11 +58,11 @@ jobs:
           NOTES="$RUNNER_TEMP/update-notes.md"
           git log -1 --format='%s%n%nCommit: %H' > "$NOTES"
           printf '\nBuilt from `%s`. Install from Vorssaint to preserve your app variant and settings.\n' "$GITHUB_REF_NAME" >> "$NOTES"
-          ARGS=()
-          if [[ "$VERSION" == *-* ]]; then ARGS+=(--prerelease); fi
+          PRERELEASE=false
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; fi
           gh release create "$TAG" dist/personal/*.dmg --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Vorssaint $VERSION · Build $VORSSAINT_BUILD_NUMBER" \
-            --notes-file "$NOTES" --draft "${ARGS[@]}"
+            --notes-file "$NOTES" --draft --prerelease="$PRERELEASE"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
       - name: Publish static update feed
         env:
