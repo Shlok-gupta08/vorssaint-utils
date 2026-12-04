@@ -562,12 +562,12 @@ enum NotchFaceUnlockKeychain {
     /// Serialize background legacy reads with Face Unlock's authorization flow.
     /// LAContext alone does not suppress traditional login-keychain ACL dialogs.
     /// Restore the previous policy even when a denied read returns early.
-    static func performSilentRead(_ read: () -> OSStatus) -> OSStatus {
+    static func performRead(allowUI: Bool = false, _ read: () -> OSStatus) -> OSStatus {
         keychainLock.lock()
         defer { keychainLock.unlock() }
         var previous = DarwinBoolean(true)
         guard let get = getUserInteractionAllowedFn, let set = setUserInteractionAllowedFn,
-              get(&previous) == errSecSuccess, set(false) == errSecSuccess else {
+              get(&previous) == errSecSuccess, set(DarwinBoolean(allowUI)) == errSecSuccess else {
             return errSecInteractionNotAllowed
         }
         defer { _ = set(previous) }

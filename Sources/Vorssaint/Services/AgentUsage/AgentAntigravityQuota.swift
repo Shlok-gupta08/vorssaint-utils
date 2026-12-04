@@ -63,23 +63,42 @@ final class AgentAntigravityQuota {
         }
     }
 
-    /// Read the same credential slot as agy, without prompting or retaining tokens.
-    static func cliIdentity(copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching) -> CLIIdentity? {
+    /// Background reads stay silent. Only the explicit Settings authorization
+    /// action may opt into native Keychain UI. Tokens are never retained.
+    static func cliIdentity(allowUI: Bool = false,
+                            copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching) -> CLIIdentity? {
         let context = LAContext()
-        context.interactionNotAllowed = true
+        context.interactionNotAllowed = !allowUI
         let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword,
             kSecAttrService: "gemini", kSecAttrAccount: "antigravity",
-            kSecReturnData: true, kSecUseAuthenticationContext: context,
+            kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne, kSecUseAuthenticationContext: context,
             // The agy credential lives in the legacy login keychain. Keep its
             // UI policy explicit as well as the LocalAuthentication context.
-            kSecUseAuthenticationUI: kSecUseAuthenticationUIFail]
+            kSecUseAuthenticationUI: allowUI ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail]
         var result: CFTypeRef?
-        let status = NotchFaceUnlockKeychain.performSilentRead {
+        let status = NotchFaceUnlockKeychain.performRead(allowUI: allowUI) {
             copyMatching(query as CFDictionary, &result)
         }
         if status == errSecItemNotFound { return CLIIdentity(fingerprint: "signed-out", label: nil) }
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return CLIIdentity.decode(data)
+        if status == errSecSuccess, let data = result as? Data { return CLIIdentity.decode(data) }
+        // Item timestamps do not expose the credential. They still detect a
+        // changed login immediately when access to its email is not granted.
+        let metadataContext = LAContext()
+        metadataContext.interactionNotAllowed = true
+        var metadata = query
+        metadata.removeValue(forKey: kSecReturnData)
+        metadata[kSecReturnAttributes] = true
+        metadata[kSecUseAuthenticationContext] = metadataContext
+        metadata[kSecUseAuthenticationUI] = kSecUseAuthenticationUIFail
+        result = nil
+        let metadataStatus = NotchFaceUnlockKeychain.performRead {
+            copyMatching(metadata as CFDictionary, &result)
+        }
+        guard metadataStatus == errSecSuccess, let values = result as? NSDictionary,
+              let created = values[kSecAttrCreationDate] as? Date,
+              let modified = values[kSecAttrModificationDate] as? Date else { return nil }
+        let stamp = Data("\(created.timeIntervalSince1970):\(modified.timeIntervalSince1970)".utf8)
+        return CLIIdentity(fingerprint: "metadata:" + SHA256.hash(data: stamp).map { String(format: "%02x", $0) }.joined(), label: nil)
     }
     struct CredentialSource: Equatable {
         let accountID: String

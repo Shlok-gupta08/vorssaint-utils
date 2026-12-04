@@ -78,3 +78,8 @@ and verify the expected publisher before installation; a hash obtained from
 the same release feed is an integrity check, not an independent publisher signature.
 Public release signing and notarization require the maintainer's Apple
 Developer credentials; they are not configured by the branch setup alone.
+
+Background Antigravity identity reads suppress Keychain UI. When credential
+access is unavailable, metadata timestamps still invalidate changed-account
+quotas. The optional account email can be authorized explicitly in Settings →
+AI Agents → Accounts; automatic checks never request that approval.

@@ -50,12 +50,24 @@ enum AgentAntigravityUsageTests {
                          "legacy login-keychain ACL dialogs are disabled during background identity reads")
             return errSecInteractionNotAllowed
         }
-        suite.expect(denied == nil && keychainReads == 1,
-                     "denied Keychain access returns without an interactive retry")
+        suite.expect(denied == nil && keychainReads == 2,
+                     "denied access only attempts one silent metadata fallback")
         var restoredUI = DarwinBoolean(false)
         suite.expect(SecKeychainGetUserInteractionAllowed(&restoredUI) == errSecSuccess
             && restoredUI.boolValue == originalUI.boolValue,
             "a denied identity read restores the prior Keychain interaction policy")
+        func metadataIdentity(_ modified: TimeInterval) -> AgentAntigravityQuota.CLIIdentity? {
+            AgentAntigravityQuota.cliIdentity { query, result in
+                let values = query as NSDictionary
+                guard values[kSecReturnAttributes] as? Bool == true else { return errSecInteractionNotAllowed }
+                result?.pointee = NSDictionary(dictionary: [kSecAttrCreationDate as String: Date(timeIntervalSince1970: 1),
+                    kSecAttrModificationDate as String: Date(timeIntervalSince1970: modified)])
+                return errSecSuccess
+            }
+        }
+        suite.expect(metadataIdentity(2)?.fingerprint != metadataIdentity(3)?.fingerprint
+            && metadataIdentity(2)?.label == nil,
+            "credential metadata invalidates switched-account quotas without reading a token or inventing an email")
         let first = Data(#"{"id_token_email":"first@example.test","token":{"access_token":"fixture-one"}}"#.utf8)
         let second = Data(#"{"id_token_email":"second@example.test","token":{"access_token":"fixture-two"}}"#.utf8)
         let identity1 = AgentAntigravityQuota.CLIIdentity.decode(first)
