@@ -49,6 +49,7 @@ jobs:
       - name: Build developer app
         run: |
           ./build.sh --dev --optimized
+          mkdir -p dist/personal
           hdiutil create -volname 'Vorssaint Developer' -srcfolder build/stage.noindex -format UDZO dist/personal/Vorssaint-Developer.dmg
           hdiutil verify dist/personal/Vorssaint-Developer.dmg
       - name: Save verified update packages
