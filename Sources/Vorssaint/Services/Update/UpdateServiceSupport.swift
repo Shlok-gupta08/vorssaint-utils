@@ -7,6 +7,21 @@ import Foundation
 /// Pure helpers for checking and comparing application versions according to
 /// Semantic Versioning 2.0.0, handling stable and pre-release (beta, rc, alpha) channels.
 enum UpdateServiceSupport {
+    static func feedURL(repository: String) -> URL {
+        URL(string: "https://raw.githubusercontent.com/\(repository)/updates/releases.json")!
+    }
+
+    static func retryDate(status: Int, retryAfter: String?, rateLimitReset: String?, now: Date) -> Date? {
+        guard status == 403 || status == 429 else { return nil }
+        if let retryAfter, let seconds = TimeInterval(retryAfter), seconds.isFinite, seconds > 0 {
+            return now.addingTimeInterval(min(86_400, max(60, seconds)))
+        }
+        if let rateLimitReset, let epoch = TimeInterval(rateLimitReset), epoch.isFinite,
+           epoch > now.timeIntervalSince1970 {
+            return now.addingTimeInterval(min(86_400, epoch - now.timeIntervalSince1970 + 5))
+        }
+        return now.addingTimeInterval(15 * 60)
+    }
     static func buildNumber(in version: String) -> Int64? {
         guard let metadata = version.components(separatedBy: "+build.").dropFirst().first,
               !metadata.isEmpty, metadata.allSatisfy(\.isNumber) else { return nil }

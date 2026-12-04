@@ -28,6 +28,7 @@ Vorssaint 3.5.0 introduces a ground-up redesigned Settings experience with 14 fo
 ## [Unreleased]
 
 ### Personal fork updates
+- Update checks now use a public static release feed instead of GitHub's unauthenticated REST API, avoiding shared-IP rate-limit 403 errors. The publishing workflow refreshes the feed after both verified app variants are available, and clients cache unchanged feeds and honor retry headers.
 - Account names now appear as small blurred labels beside the provider title. Click to reveal; collapsing the island, switching accounts, or leaving the card hides them again, including live activity rows and accessibility labels.
 - Added Guided Permission Setup in onboarding and Features & Permissions: sequential native requests, direct settings shortcuts, existing-grant detection, explicit skips, and resumable unfinished setup. macOS privacy consent remains under the user's control.
 - Antigravity CLI quota follows the active Keychain login, clears the old account's reading on switch, rejects in-flight results for a previous login, and refreshes every 15 seconds. The expanded-card account toggle shows the detected account email.

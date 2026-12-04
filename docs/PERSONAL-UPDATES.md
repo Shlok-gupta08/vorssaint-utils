@@ -6,6 +6,12 @@ a minute old. Automatic checks also download an available update. The bottom
 of the Settings sidebar shows download progress and **Install & Relaunch**.
 Installation always requires that button or the existing update confirmation.
 
+App installations read the public static feed at
+`https://raw.githubusercontent.com/Shlok-gupta08/vorssaint-utils/updates/releases.json`.
+They do not call the GitHub Releases API, so shared-IP API rate limits cannot
+block routine checks and no GitHub token is needed in the app. ETags avoid
+downloading unchanged feeds. Temporary 403/429 responses respect retry times.
+
 After this workflow is pushed, enable GitHub Actions for the fork if GitHub
 has disabled them. `.github/workflows/personal-updates.yml` runs on pushes to
 `main` and `dev/combined-features`, or manually from Actions. It runs the test
@@ -13,6 +19,12 @@ suite, builds separate Release and Developer apps, and publishes both DMGs
 together. Source-only pushes cannot be installed until the workflow finishes
 publishing its release. Until the first successful publication, there is no
 downloadable update for the app to offer.
+
+After publishing both assets, the workflow runs `Tools/publish-update-feed.py`.
+This reads GitHub's release metadata using the workflow token and updates only
+the separate `updates` branch. Draft releases, incomplete asset pairs, invalid
+digests, and downloads outside this repository are excluded. The workflow
+requires its new release to appear in the verified feed before reporting success.
 
 Each release is tagged `v<version>+build.<UTC timestamp>`. The timestamp is also
 the app's `CFBundleVersion`, so changes are offered even if the short version

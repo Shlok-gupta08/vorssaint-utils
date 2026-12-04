@@ -38,6 +38,9 @@ final class UpdateService: ObservableObject {
     private var refreshTimer: Timer?
     private var notifiedVersion: String?   // last release we posted a notification for
     private var downloadSession: URLSession?
+    private var feedETag: String?
+    private var cachedFeed: Data?
+    private var retryAfter: Date?
 
     private init() {}
 
@@ -109,13 +112,18 @@ final class UpdateService: ObservableObject {
         if case .checking = state { return }
         if case .downloading = state { return }
         if case .installing = state { return }
+        if let retryAfter, retryAfter > Date() {
+            if manual { state = .failed("Update checks temporarily paused. Retry after \(retryAfter.formatted(date: .omitted, time: .shortened)).") }
+            return
+        }
         state = .checking
 
-        let endpoint = "https://api.github.com/repos/\(repository)/releases?per_page=20"
-
-        var request = URLRequest(url: URL(string: endpoint)!)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        // The release workflow publishes this public, repository-owned feed.
+        // Clients never need GitHub credentials or the REST API's shared-IP quota.
+        var request = URLRequest(url: UpdateServiceSupport.feedURL(repository: repository))
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Vorssaint/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
+        if let feedETag, cachedFeed != nil { request.setValue(feedETag, forHTTPHeaderField: "If-None-Match") }
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
@@ -123,9 +131,16 @@ final class UpdateService: ObservableObject {
             DispatchQueue.main.async {
                 self.lastChecked = Date()
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                guard let data, error == nil, status == 200 else {
+                let http = response as? HTTPURLResponse
+                self.retryAfter = UpdateServiceSupport.retryDate(status: status,
+                    retryAfter: http?.value(forHTTPHeaderField: "Retry-After"),
+                    rateLimitReset: http?.value(forHTTPHeaderField: "X-RateLimit-Reset"), now: Date())
+                let data = status == 304 ? self.cachedFeed : data
+                guard let data, data.count <= 1 << 20, error == nil, status == 200 || status == 304 else {
                     self.availableNotes = nil
-                    self.state = .failed(error?.localizedDescription ?? "GitHub HTTP \(status)")
+                    self.state = .failed(error?.localizedDescription ?? (self.retryAfter != nil
+                        ? "Update feed temporarily unavailable (HTTP \(status)). Automatic checks will retry later."
+                        : "Update feed HTTP \(status)"))
                     return
                 }
 
@@ -135,8 +150,12 @@ final class UpdateService: ObservableObject {
                 } else if let single = try? JSONDecoder().decode(GitHubRelease.self, from: data) {
                     releases = [single]
                 } else {
-                    self.state = .failed("Invalid GitHub release response")
+                    self.state = .failed("Invalid update feed")
                     return
+                }
+                if status == 200 {
+                    self.cachedFeed = data
+                    self.feedETag = http?.value(forHTTPHeaderField: "ETag")
                 }
 
                 let candidates = releases.map { rel -> UpdateServiceSupport.ReleaseCandidate in

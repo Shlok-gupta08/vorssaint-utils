@@ -1148,6 +1148,19 @@ enum UpdateFeatureTests {
         let buildUpdate = UpdateServiceSupport.ReleaseCandidate(
             tagName: "v3.5.0+build.20261204123000", isPrerelease: false, isDraft: false,
             dmgURL: dummyDMG, dmgExpectedBytes: 1000, body: "Push build")
+        let feedURL = UpdateServiceSupport.feedURL(repository: "Shlok-gupta08/vorssaint-utils")
+        suite.expect(feedURL.host == "raw.githubusercontent.com"
+                     && feedURL.path == "/Shlok-gupta08/vorssaint-utils/updates/releases.json",
+                     "routine update checks use the public static feed rather than the rate-limited GitHub API")
+        let retryNow = Date(timeIntervalSince1970: 1_800_000_000)
+        suite.expect(UpdateServiceSupport.retryDate(status: 403, retryAfter: nil,
+                     rateLimitReset: "1800000300", now: retryNow) == retryNow.addingTimeInterval(305),
+                     "a rate-limited response respects GitHub's reset time")
+        suite.expect(UpdateServiceSupport.retryDate(status: 429, retryAfter: "120",
+                     rateLimitReset: nil, now: retryNow) == retryNow.addingTimeInterval(120)
+                     && UpdateServiceSupport.retryDate(status: 200, retryAfter: "120",
+                     rateLimitReset: nil, now: retryNow) == nil,
+                     "Retry-After prevents request loops without delaying successful update checks")
         suite.expect(UpdateServiceSupport.selectUpdate(from: [buildUpdate], currentVersion: "3.5.0",
                      includeBetas: false, currentBuild: 20261204120000)?.tagName == buildUpdate.tagName,
                      "a new code push is offered even when the short version is unchanged")

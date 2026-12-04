@@ -26,7 +26,9 @@ jobs:
       - name: Set update build number
         run: echo "VORSSAINT_BUILD_NUMBER=$(date -u '+%Y%m%d%H%M%S')" >> "$GITHUB_ENV"
       - name: Run tests
-        run: ./build.sh --test
+        run: |
+          ./build.sh --test
+          python3 Tests/UpdateFeedTests.py
       - name: Build release app
         run: |
           ./build.sh
@@ -54,3 +56,9 @@ jobs:
             --target "$GITHUB_SHA" --title "Vorssaint $VERSION · Build $VORSSAINT_BUILD_NUMBER" \
             --notes-file "$NOTES" --draft "${ARGS[@]}"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+      - name: Publish static update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)
+          python3 Tools/publish-update-feed.py "$GITHUB_REPOSITORY" "v${VERSION}+build.${VORSSAINT_BUILD_NUMBER}"
