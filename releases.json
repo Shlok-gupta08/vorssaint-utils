@@ -1,1 +1,22 @@
-[]
+[
+  {
+    "tag_name": "v3.5.0+build.20261204133317",
+    "prerelease": false,
+    "draft": false,
+    "body": "Fix release publishing on macOS Bash and retain verified packages\n\nCommit: 74f6b3c08d3c4301a616718a7ce0e8fed8ae8b8d\n\nBuilt from `dev/combined-features`. Install from Vorssaint to preserve your app variant and settings.\n",
+    "assets": [
+      {
+        "name": "Vorssaint-Developer.dmg",
+        "browser_download_url": "https://github.com/Shlok-gupta08/vorssaint-utils/releases/download/v3.5.0%2Bbuild.20261204133317/Vorssaint-Developer.dmg",
+        "size": 44127519,
+        "digest": "sha256:2f7aafe2a7eabbebe5f3a47cef1654a5aa6c7c3a86bd83b1362c3ead4d6adbc8"
+      },
+      {
+        "name": "Vorssaint.dmg",
+        "browser_download_url": "https://github.com/Shlok-gupta08/vorssaint-utils/releases/download/v3.5.0%2Bbuild.20261204133317/Vorssaint.dmg",
+        "size": 43938162,
+        "digest": "sha256:0f46c06ee046090d7cbaa10d7cf778a6e3893d090759a13f9ff0680fc6277edc"
+      }
+    ]
+  }
+]
