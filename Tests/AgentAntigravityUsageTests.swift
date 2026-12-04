@@ -16,8 +16,91 @@ enum AgentAntigravityUsageTests {
     private static func hex(_ data: Data) -> String { "X'" + data.map { String(format: "%02x", $0) }.joined() + "'" }
 
     static func run(_ suite: TestSuite) {
+        var privacy = NotchAgentAccountPrivacy()
+        suite.expect(!privacy.isRevealed("first@example.test", expanded: true), "accounts start hidden")
+        privacy.toggle("first@example.test")
+        suite.expect(privacy.isRevealed("first@example.test", expanded: true)
+                     && !privacy.isRevealed("second@example.test", expanded: true)
+                     && !privacy.isRevealed("first@example.test", expanded: false),
+                     "reveal applies only to the clicked account in an expanded island")
+        privacy.hide()
+        suite.expect(!privacy.isRevealed("first@example.test", expanded: true), "collapsing resets account privacy before reopening")
+        privacy.toggle("first@example.test", generation: 1)
+        suite.expect(!privacy.isRevealed("first@example.test", expanded: true, generation: 2),
+                     "even a coalesced collapse/reopen cannot reveal the previous presentation's account")
         cliQuota(suite)
+        do { try accountSwitching(suite) } catch { suite.expect(false, "Antigravity account switching fixtures: \(error)") }
         do { try database(suite) } catch { suite.expect(false, "Antigravity database fixtures: \(error)") }
+    }
+
+    private static func accountSwitching(_ suite: TestSuite) throws {
+        let first = Data(#"{"id_token_email":"first@example.test","token":{"access_token":"fixture-one"}}"#.utf8)
+        let second = Data(#"{"id_token_email":"second@example.test","token":{"access_token":"fixture-two"}}"#.utf8)
+        let identity1 = AgentAntigravityQuota.CLIIdentity.decode(first)
+        let identity2 = AgentAntigravityQuota.CLIIdentity.decode(second)
+        let wrapped = Data(("go-keyring-base64:" + first.base64EncodedString()).utf8)
+        suite.expect(identity1.label == "first@example.test"
+                     && AgentAntigravityQuota.CLIIdentity.decode(wrapped).label == identity1.label,
+                     "active agy email decodes from raw and go-keyring-wrapped credentials")
+        suite.expect(identity1.fingerprint != identity2.fingerprint
+                     && AgentAntigravityQuota.CLIIdentity.decode(Data("malformed".utf8)).label == nil,
+                     "account changes invalidate identity and malformed credentials never fabricate a name")
+        let home = FileManager.default.temporaryDirectory.appending(path: "vorssaint-agy-switch-\(UUID().uuidString)")
+        let executable = home.appending(path: ".local/bin/agy")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let payload = home.appending(path: "quota.json")
+        let script = "#!/bin/sh\n[ \"$1\" = usage ] && [ \"$2\" = --json ] || exit 2\n/bin/cat quota.json\n"
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        func writeQuota(_ remaining: Double) throws {
+            try Data("{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":\(remaining)}]}]}}}".utf8).write(to: payload, options: .atomic)
+        }
+        let name = "com.vorssaint.tests.agy-switch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(AgentAntigravityQuotaSource.officialCLI.rawValue, forKey: DefaultsKey.notchAgentsAntigravityQuotaSource)
+        let account = AgentAccount(id: AgentAccountRegistry.officialAntigravityCLIID, provider: .antigravity,
+            label: "Antigravity (Official CLI)", sourcePath: home.appending(path: ".gemini").path)
+        AgentAccountRegistry.save([account], in: defaults)
+        let queue = DispatchQueue(label: "test.agy-switch")
+        let delivered = DispatchSemaphore(value: 0)
+        var identity = identity1
+        var readings: [AgentLimits] = []
+        let reader = AgentAntigravityQuota(queue: queue, home: home, defaults: defaults, readCLIIdentity: { identity }) { limits in
+            readings.append(limits)
+            if !limits.windows.isEmpty { delivered.signal() }
+        }
+        defer { queue.sync { reader.stop() } }
+        try writeQuota(0.25)
+        let now = Date()
+        queue.sync { reader.poll(now: now) }
+        suite.expect(delivered.wait(timeout: .now() + 5) == .success, "initial agy quota completes")
+        let old = queue.sync { readings.last }
+        suite.expect(old?.accountLabel == "first@example.test" && old?.windows.first?.usedPercent == 75,
+                     "official quota carries the active login name rather than a generic profile label")
+        try writeQuota(0.90)
+        queue.sync { identity = identity2; reader.poll(now: now.addingTimeInterval(2)) }
+        let cleared = queue.sync { readings.last(where: { $0.windows.isEmpty }) }
+        suite.expect(cleared?.windows.isEmpty == true && cleared?.accountLabel == "second@example.test",
+                     "switching accounts clears the old quota before the normal poll interval")
+        suite.expect(delivered.wait(timeout: .now() + 5) == .success, "new account quota refreshes immediately")
+        let fresh = queue.sync { readings.last }
+        suite.expect(fresh?.accountLabel == "second@example.test" && abs((fresh?.windows.first?.usedPercent ?? -1) - 10) < 0.001,
+                     "new login receives its own quota without restarting the reader")
+        let before = queue.sync { readings.count }
+        queue.sync {
+            identity = identity1
+            reader.poll(now: Date(), force: true)
+            // Change the credential while the old subprocess is still in flight,
+            // without another timer tick to notify the reader.
+            identity = identity2
+        }
+        suite.expect(delivered.wait(timeout: .now() + 5) == .success,
+                     "an account switch during the CLI request schedules a fresh request")
+        let subsequent = queue.sync { Array(readings.dropFirst(before)) }
+        suite.expect(subsequent.filter { !$0.windows.isEmpty }.allSatisfy { $0.accountLabel == "second@example.test" },
+                     "late results from the old login cannot be published under the new account")
     }
 
     private static func cliQuota(_ suite: TestSuite) {

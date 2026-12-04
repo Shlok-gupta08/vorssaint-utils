@@ -192,6 +192,7 @@ struct FeatureHubSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
+                    SettingsCard { PermissionSetupCard() }
                     SettingsCard {
                         PermissionsPortalSections(hub: hub)
                     }

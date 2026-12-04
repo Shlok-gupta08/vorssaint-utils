@@ -48,6 +48,24 @@ enum AppPermission: String, CaseIterable {
          automationFinder, automationTerminal, automationPlayback, audioCapture, microphone, camera, appManagement, calendar
 }
 
+/// Persist only unfinished work; a reviewed setting is never treated as a grant.
+struct PermissionSetupPlan {
+    private(set) var pending: [AppPermission]
+    private(set) var skipped: [AppPermission] = []
+    init(requested: [AppPermission], granted: Set<AppPermission> = []) {
+        let selected = Set(requested)
+        let order: [AppPermission] = [.notifications, .camera, .microphone, .calendar,
+            .automationFinder, .automationTerminal, .audioCapture, .accessibility,
+            .screenRecording, .fullDiskAccess, .filesAndFolders, .automationPlayback, .appManagement]
+        pending = order.filter { selected.contains($0) && !granted.contains($0) }
+    }
+    mutating func completeCurrent(skipped: Bool = false) {
+        guard !pending.isEmpty else { return }
+        let current = pending.removeFirst()
+        if skipped { self.skipped.append(current) }
+    }
+}
+
 enum PermissionPollingSupport {
     static func interval(visibleSurfaceCount: Int,
                          accessibilityIsNeeded: Bool,

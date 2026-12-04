@@ -160,6 +160,8 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             SidebarSearchField(query: $searchQuery, isFocused: $sidebarSearchFocused)
             sidebarList(searchResults: searchResults)
+            Divider()
+            SettingsUpdateFooter()
         }
     }
 
@@ -520,6 +522,53 @@ struct SettingsView: View {
             case .support: SupportSettings()
             }
         }
+    }
+}
+
+/// Download in the background, replace the app only on an explicit install.
+private struct SettingsUpdateFooter: View {
+    @ObservedObject private var updates = UpdateService.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch updates.state {
+            case .available(let version):
+                Label(updates.isUpdateDownloaded ? "Update ready to install" : "New version available",
+                      systemImage: "arrow.down.circle.fill")
+                    .font(.caption.weight(.semibold))
+                Text(version).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Button(updates.isUpdateDownloaded ? "Install & Relaunch" : "Download Update") {
+                    if updates.isUpdateDownloaded { updates.downloadAndInstall() }
+                    else { updates.downloadUpdate() }
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small)
+            case .downloading(let progress):
+                Text("Downloading update…").font(.caption.weight(.medium))
+                if let progress { ProgressView(value: progress) }
+                else { ProgressView().controlSize(.small) }
+            case .installing:
+                Label("Installing & relaunching…", systemImage: "gearshape.2")
+                    .font(.caption)
+            case .checking:
+                Label("Checking for updates…", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .failed(let reason):
+                Text(reason).font(.caption2).foregroundStyle(.orange).lineLimit(2).help(reason)
+                Button("Retry Update Check") { updates.check(manual: true) }
+                    .buttonStyle(.borderless).controlSize(.small)
+            case .idle, .upToDate:
+                HStack {
+                    Text("Vorssaint \(AppInfo.version)").font(.caption2).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { updates.check(manual: true) } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }.buttonStyle(.borderless).help("Check your GitHub repository for updates")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .onAppear { updates.checkIfStale() }
     }
 }
 

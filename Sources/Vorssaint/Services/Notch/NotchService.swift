@@ -77,7 +77,10 @@ final class NotchService: ObservableObject {
     var expandedViewGeometry: NotchGeometry { expandedViewLayout?.geometry ?? expandedGeometry }
     var expandedViewSize: CGSize { expandedViewLayout?.size ?? expandedSize }
     var expandedViewContentSize: CGSize { expandedViewLayout?.contentSize ?? contentSize }
-    @Published private(set) var expanded = false
+    @Published private(set) var expanded = false {
+        didSet { if oldValue && !expanded { accountPrivacyGeneration &+= 1 } }
+    }
+    @Published private(set) var accountPrivacyGeneration = 0
     @Published private(set) var hidingExpandedForHover = false
     private var completesHiddenHoverCollapse = false
     private var expandedDeckPrimaryActivity: NotchCompactActivity?

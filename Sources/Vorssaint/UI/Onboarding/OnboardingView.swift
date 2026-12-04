@@ -428,6 +428,11 @@ private struct SelectedPermissionsStep: View {
                        title: hub.tabPermissions,
                        subtitle: hub.permissionsIntro)
 
+            PermissionSetupCard(requestedPermissions: Array(Set(features.flatMap(\.permissions))))
+                .padding(16)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 28)
+
             VStack(alignment: .leading, spacing: 12) {
                 Text(hub.onboardingSelectedPermissionsTitle)
                     .font(.headline)

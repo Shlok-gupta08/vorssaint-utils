@@ -26,8 +26,12 @@ final class UpdateService: ObservableObject {
     /// Markdown release notes for the available update, shown in the pre-install
     /// preview. Set alongside `.available`; cleared otherwise.
     @Published private(set) var availableNotes: String?
+    @Published private(set) var isUpdateDownloaded = false
 
-    private let repository = "vorssaint/vorssaint-utils"
+    private let repository = AppInfo.repositorySlug
+    private var downloadedDMG: URL?
+    private var downloadSHA256: String?
+    private var availableVersion: String?
     private var downloadURL: URL?
     /// Size the release advertises for the asset, used to bound the download.
     private var downloadExpectedBytes: Int64?
@@ -59,20 +63,17 @@ final class UpdateService: ObservableObject {
 
     // MARK: - Scheduling
 
-    /// Called at launch: checks shortly after start and then daily, if enabled.
+    /// Checks shortly after launch and every five minutes, if enabled.
     func startAutomaticChecks() {
         consumeInstallResult()
         if AppInfo.isBeta && UserDefaults.standard.object(forKey: DefaultsKey.includeBetaUpdates) == nil {
             UserDefaults.standard.set(true, forKey: DefaultsKey.includeBetaUpdates)
         }
-        // The local dev build never auto-updates, but can simulate the
-        // "update available" UI via the `simulateUpdate` default, for testing.
-        if AppInfo.isDeveloperBuild {
-            if UserDefaults.standard.bool(forKey: DefaultsKey.simulateUpdate) {
-                let simulatedVersion = AppInfo.isBeta ? "9.9.9-beta.1" : "9.9.9"
-                state = .available(version: simulatedVersion)
-                availableNotes = ReleaseNotes.rawNotes(for: AppInfo.version)
-            }
+        // Keep the explicit preview override, without replacing a real bundle.
+        if AppInfo.isDeveloperBuild && UserDefaults.standard.bool(forKey: DefaultsKey.simulateUpdate) {
+            let simulatedVersion = AppInfo.isBeta ? "9.9.9-beta.1" : "9.9.9"
+            state = .available(version: simulatedVersion)
+            availableNotes = ReleaseNotes.rawNotes(for: AppInfo.version)
             return
         }
         configureAutomaticChecks()
@@ -87,12 +88,11 @@ final class UpdateService: ObservableObject {
         refreshTimer?.invalidate()
         refreshTimer = nil
         guard autoCheckEnabled else { return }
-        // Hourly (was daily). Combined with the activate / panel-open checks, a new
-        // release surfaces within the hour instead of up to a day later.
-        let timer = Timer(timeInterval: 60 * 60, repeats: true) { [weak self] _ in
+        // Opening Settings or activating the app also checks once a minute.
+        let timer = Timer(timeInterval: 5 * 60, repeats: true) { [weak self] _ in
             self?.check(manual: false)
         }
-        timer.tolerance = 60 * 5
+        timer.tolerance = 30
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
     }
@@ -100,16 +100,9 @@ final class UpdateService: ObservableObject {
     // MARK: - Check
 
     func check(manual: Bool) {
-        if AppInfo.isDeveloperBuild {
-            // No real update target; reflect the simulation default so the
-            // notification UI can be exercised locally.
-            if UserDefaults.standard.bool(forKey: DefaultsKey.simulateUpdate) {
-                state = .available(version: "9.9.9")
-                availableNotes = ReleaseNotes.rawNotes(for: AppInfo.version)
-            } else {
-                state = .upToDate
-                availableNotes = nil
-            }
+        if AppInfo.isDeveloperBuild && UserDefaults.standard.bool(forKey: DefaultsKey.simulateUpdate) {
+            state = .available(version: "9.9.9")
+            availableNotes = ReleaseNotes.rawNotes(for: AppInfo.version)
             lastChecked = Date()
             return
         }
@@ -118,62 +111,72 @@ final class UpdateService: ObservableObject {
         if case .installing = state { return }
         state = .checking
 
-        let endpoint = includeBetaUpdates
-            ? "https://api.github.com/repos/\(repository)/releases?per_page=10"
-            : "https://api.github.com/repos/\(repository)/releases/latest"
+        let endpoint = "https://api.github.com/repos/\(repository)/releases?per_page=20"
 
         var request = URLRequest(url: URL(string: endpoint)!)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Vorssaint/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
             DispatchQueue.main.async {
                 self.lastChecked = Date()
-                guard let data, error == nil else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard let data, error == nil, status == 200 else {
                     self.availableNotes = nil
-                    self.state = .failed(error?.localizedDescription ?? "-")
+                    self.state = .failed(error?.localizedDescription ?? "GitHub HTTP \(status)")
                     return
                 }
 
                 let releases: [GitHubRelease]
-                if self.includeBetaUpdates {
-                    releases = (try? JSONDecoder().decode([GitHubRelease].self, from: data)) ?? []
+                if let list = try? JSONDecoder().decode([GitHubRelease].self, from: data) {
+                    releases = list
                 } else if let single = try? JSONDecoder().decode(GitHubRelease.self, from: data) {
                     releases = [single]
                 } else {
-                    releases = []
-                }
-
-                guard !releases.isEmpty else {
-                    self.availableNotes = nil
-                    self.state = .failed(error?.localizedDescription ?? "-")
+                    self.state = .failed("Invalid GitHub release response")
                     return
                 }
 
                 let candidates = releases.map { rel -> UpdateServiceSupport.ReleaseCandidate in
-                    let asset = rel.assets.first { $0.name.hasSuffix(".dmg") }
+                    let name = AppInfo.isDeveloperBuild ? "Vorssaint-Developer.dmg" : "Vorssaint.dmg"
+                    let asset = rel.assets.first {
+                        $0.name == name && UpdateServiceSupport.isRepositoryAsset($0.browserDownloadURL, repository: self.repository)
+                            && UpdateServiceSupport.trustedDigest($0.digest) != nil
+                    }
                     return UpdateServiceSupport.ReleaseCandidate(
                         tagName: rel.tagName,
                         isPrerelease: rel.prerelease ?? false,
                         isDraft: rel.draft ?? false,
                         dmgURL: asset?.browserDownloadURL,
                         dmgExpectedBytes: asset?.size,
-                        body: rel.body
+                        body: rel.body,
+                        sha256: UpdateServiceSupport.trustedDigest(asset?.digest)
                     )
                 }
 
                 if let chosen = UpdateServiceSupport.selectUpdate(
                     from: candidates,
                     currentVersion: AppInfo.version,
-                    includeBetas: self.includeBetaUpdates
+                    includeBetas: self.includeBetaUpdates,
+                    currentBuild: Int64(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
                 ) {
                     let versionClean = chosen.tagName.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                    if self.downloadURL != chosen.dmgURL {
+                        if let old = self.downloadedDMG { try? FileManager.default.removeItem(at: old) }
+                        self.downloadedDMG = nil
+                        self.isUpdateDownloaded = false
+                    }
                     self.downloadURL = chosen.dmgURL
+                    self.downloadSHA256 = chosen.sha256
+                    self.availableVersion = versionClean
                     self.downloadExpectedBytes = chosen.dmgExpectedBytes
                     self.availableNotes = ReleaseNotes.inAppUpdateNotes(from: chosen.body)
                     self.state = .available(version: versionClean)
+                    if self.autoCheckEnabled && !self.isUpdateDownloaded {
+                        self.downloadUpdate(installWhenReady: false)
+                    }
                     // Notify once per distinct release, not on every hourly re-check.
                     if !manual, versionClean != self.notifiedVersion {
                         self.notifiedVersion = versionClean
@@ -182,6 +185,12 @@ final class UpdateService: ObservableObject {
                                       body: "\(s.updateAvailablePrefix) \(versionClean)")
                     }
                 } else {
+                    if let old = self.downloadedDMG { try? FileManager.default.removeItem(at: old) }
+                    self.downloadedDMG = nil
+                    self.isUpdateDownloaded = false
+                    self.downloadURL = nil
+                    self.downloadSHA256 = nil
+                    self.availableVersion = nil
                     self.availableNotes = nil
                     self.state = .upToDate
                 }
@@ -191,9 +200,8 @@ final class UpdateService: ObservableObject {
 
     /// Re-checks only if the last check is stale — called when the app reactivates
     /// or the panel opens, so a new release surfaces promptly without hammering the
-    /// API. The hourly timer is the floor; this makes it feel immediate.
-    func checkIfStale(maxAge: TimeInterval = 15 * 60) {
-        if AppInfo.isDeveloperBuild { return }
+    /// API while still picking up a newly published push build promptly.
+    func checkIfStale(maxAge: TimeInterval = 60) {
         guard autoCheckEnabled else { return }
         switch state {
         case .checking, .downloading, .installing: return
@@ -206,8 +214,24 @@ final class UpdateService: ObservableObject {
     // MARK: - Download & install
 
     func downloadAndInstall() {
-        if AppInfo.isDeveloperBuild { return }  // never replace the local dev build over itself
-        guard let downloadURL else { return }
+        if AppInfo.isDeveloperBuild && UserDefaults.standard.bool(forKey: DefaultsKey.simulateUpdate) { return }
+        if let downloadedDMG, isUpdateDownloaded {
+            guard SettingsBackup.saveAutomaticSnapshot(tag: "pre-update") else {
+                state = .failed("Could not back up settings before updating")
+                return
+            }
+            state = .installing
+            launchInstaller(dmgPath: downloadedDMG.path, offered: availableVersion)
+            return
+        }
+        downloadUpdate(installWhenReady: true)
+    }
+
+    func downloadUpdate(installWhenReady: Bool = false) {
+        if AppInfo.isDeveloperBuild && UserDefaults.standard.bool(forKey: DefaultsKey.simulateUpdate) { return }
+        if case .downloading = state { return }
+        if case .installing = state { return }
+        guard let downloadURL, let digest = downloadSHA256 else { return }
         // Pre-flight BEFORE spending the download: a translocated app or one
         // running from a read-only volume (the mounted DMG) can never be
         // replaced in place, so say so now instead of after the download.
@@ -275,9 +299,15 @@ final class UpdateService: ObservableObject {
                         }
                         return
                     }
+                    guard let data = try? Data(contentsOf: tempURL, options: .mappedIfSafe),
+                          UpdateServiceSupport.sha256Matches(data, expectedHex: digest) else {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        DispatchQueue.main.async { self.state = .failed("Update checksum did not match GitHub") }
+                        return
+                    }
                     // Move out of the session's scratch space before handing off.
                     let dmgURL = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("Vorssaint-update.dmg")
+                        .appendingPathComponent("Vorssaint-update-\(UUID().uuidString).dmg")
                     try? FileManager.default.removeItem(at: dmgURL)
                     do {
                         try FileManager.default.moveItem(at: tempURL, to: dmgURL)
@@ -289,8 +319,10 @@ final class UpdateService: ObservableObject {
                         return
                     }
                     DispatchQueue.main.async {
-                        self.state = .installing
-                        self.launchInstaller(dmgPath: dmgURL.path, offered: offered)
+                        self.downloadedDMG = dmgURL
+                        self.isUpdateDownloaded = true
+                        self.state = offered.map { .available(version: $0) } ?? .idle
+                        if installWhenReady { self.downloadAndInstall() }
                     }
                 })
         } catch {
@@ -317,10 +349,11 @@ final class UpdateService: ObservableObject {
         let pid = ProcessInfo.processInfo.processIdentifier
         let fm = FileManager.default
 
-        guard let resultURL = Self.installResultURL, let expectedVersion = offered else {
+        guard let resultURL = Self.installResultURL, let offer = offered else {
             abortInstall(dmgPath: dmgPath, offered: offered)
             return
         }
+        let expectedVersion = offer.components(separatedBy: "+").first ?? offer
         try? fm.createDirectory(at: resultURL.deletingLastPathComponent(),
                                 withIntermediateDirectories: true)
         try? fm.removeItem(at: resultURL)
@@ -346,7 +379,9 @@ final class UpdateService: ObservableObject {
         let scriptURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("vorssaint-update-\(pid)-\(UUID().uuidString).sh")
         do {
-            try UpdateInstallerSupport.installerScript()
+            try UpdateInstallerSupport.installerScript(expectedSHA256: downloadSHA256,
+                bundleIdentifier: Bundle.main.bundleIdentifier ?? "com.vorssaint.utils",
+                expectedBuild: availableVersion.flatMap(UpdateServiceSupport.buildNumber).map(String.init))
                 .write(to: scriptURL, atomically: true, encoding: .utf8)
         } catch {
             failInstall(dmgPath: dmgPath, message: error.localizedDescription)
@@ -383,7 +418,10 @@ final class UpdateService: ObservableObject {
                                                                     pid: pid,
                                                                     resultPath: resultPath,
                                                                     uid: getuid(),
-                                                                    expectedVersion: expectedVersion)
+                                                                    expectedVersion: expectedVersion,
+                                                                    expectedSHA256: downloadSHA256,
+                                                                    bundleIdentifier: Bundle.main.bundleIdentifier ?? "com.vorssaint.utils",
+                                                                    expectedBuild: availableVersion.flatMap(UpdateServiceSupport.buildNumber).map(String.init))
         // The in-process authorization holds the main thread until it is
         // answered, and the system dialog never appears while the Extra
         // Brightness overlay is on screen (#1917). Once the request waits,
@@ -410,6 +448,8 @@ final class UpdateService: ObservableObject {
     /// downloaded DMG is discarded and the offer (or idle state) returns.
     private func abortInstall(dmgPath: String, offered: String?) {
         try? FileManager.default.removeItem(atPath: dmgPath)
+        downloadedDMG = nil
+        isUpdateDownloaded = false
         if let offered {
             state = .available(version: offered)
         } else {
@@ -419,6 +459,8 @@ final class UpdateService: ObservableObject {
 
     private func failInstall(dmgPath: String, message: String) {
         try? FileManager.default.removeItem(atPath: dmgPath)
+        downloadedDMG = nil
+        isUpdateDownloaded = false
         state = .failed(message)
     }
 
@@ -606,11 +648,13 @@ private struct GitHubRelease: Decodable {
         let name: String
         let browserDownloadURL: URL
         let size: Int64?
+        let digest: String?
 
         enum CodingKeys: String, CodingKey {
             case name
             case browserDownloadURL = "browser_download_url"
             case size
+            case digest
         }
     }
 }

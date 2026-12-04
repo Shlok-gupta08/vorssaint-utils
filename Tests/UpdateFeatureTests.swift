@@ -1145,6 +1145,51 @@ enum UpdateFeatureTests {
                "update media rejects content that does not match its pinned digest")
         suite.expect(!UpdateServiceSupport.sha256Matches(Data("abc".utf8), expectedHex: "invalid"),
                "update media rejects a malformed pinned digest")
+        let buildUpdate = UpdateServiceSupport.ReleaseCandidate(
+            tagName: "v3.5.0+build.20261204123000", isPrerelease: false, isDraft: false,
+            dmgURL: dummyDMG, dmgExpectedBytes: 1000, body: "Push build")
+        suite.expect(UpdateServiceSupport.selectUpdate(from: [buildUpdate], currentVersion: "3.5.0",
+                     includeBetas: false, currentBuild: 20261204120000)?.tagName == buildUpdate.tagName,
+                     "a new code push is offered even when the short version is unchanged")
+        suite.expect(UpdateServiceSupport.selectUpdate(from: [buildUpdate], currentVersion: "3.5.0",
+                     includeBetas: false, currentBuild: 20261204123000) == nil
+                     && UpdateServiceSupport.selectUpdate(from: [buildUpdate], currentVersion: "3.6.0",
+                     includeBetas: false, currentBuild: 1) == nil,
+                     "push builds never reinstall the same build or downgrade a newer app version")
+        suite.expect(UpdateServiceSupport.trustedDigest("sha256:" + knownDigest) == knownDigest
+                     && UpdateServiceSupport.trustedDigest("sha256:bad") == nil
+                     && UpdateServiceSupport.trustedDigest(nil) == nil,
+                     "repository updates require a well-formed GitHub SHA-256 digest")
+        let ownAsset = URL(string: "https://github.com/Shlok-gupta08/vorssaint-utils/releases/download/v3.5.0/Vorssaint.dmg")!
+        suite.expect(UpdateServiceSupport.isRepositoryAsset(ownAsset, repository: "Shlok-gupta08/vorssaint-utils")
+                     && !UpdateServiceSupport.isRepositoryAsset(dummyDMG, repository: "Shlok-gupta08/vorssaint-utils")
+                     && !UpdateServiceSupport.isRepositoryAsset(URL(string: "https://github.com.attacker.test/Shlok-gupta08/vorssaint-utils/releases/download/v1/a.dmg")!, repository: "Shlok-gupta08/vorssaint-utils"),
+                     "update assets must belong to the selected repository on github.com")
+        let forkScript = UpdateInstallerSupport.installerScript(expectedSHA256: knownDigest,
+            bundleIdentifier: "com.vorssaint.utils.dev", expectedBuild: "20261204123000")
+        suite.expect(forkScript.contains("/usr/bin/shasum -a 256")
+                     && forkScript.contains(knownDigest)
+                     && forkScript.contains("identifier \"com.vorssaint.utils.dev\"")
+                     && forkScript.contains("20261204123000")
+                     && forkScript.contains("/usr/bin/codesign -v --deep --strict"),
+                     "fork installer rechecks the asset digest, variant, build number and bundle signature")
+        suite.expect(UpdateInstallerSupport.installerScript(expectedSHA256: "bad") == "#!/bin/sh\nexit 1\n",
+                     "invalid installer trust inputs fail closed")
+        suite.expect(forkScript.contains("Print CFBundleIdentifier") && forkScript.contains("DEST=\"$APP\""),
+                     "personal updates retain the installed path and check the preferences domain before swapping")
+        let syntaxCheck = Process()
+        syntaxCheck.executableURL = URL(fileURLWithPath: "/bin/sh")
+        syntaxCheck.arguments = ["-n"]
+        let scriptInput = Pipe()
+        syntaxCheck.standardInput = scriptInput
+        syntaxCheck.standardError = FileHandle.nullDevice
+        do {
+            try syntaxCheck.run()
+            scriptInput.fileHandleForWriting.write(Data(forkScript.utf8))
+            try scriptInput.fileHandleForWriting.close()
+            syntaxCheck.waitUntilExit()
+            suite.expect(syntaxCheck.terminationStatus == 0, "personal update installer is valid POSIX shell")
+        } catch { suite.expect(false, "installer syntax check: \(error)") }
 
         // Defaults registered
         suite.expect(Defaults.registeredDefaults[DefaultsKey.includeBetaUpdates] as? Bool == false,

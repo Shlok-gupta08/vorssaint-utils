@@ -44,6 +44,8 @@ struct NotchView: View {
             .transaction { if service.usesPillActivityDeck { $0.animation = nil } }
             .environment(\.colorScheme, .dark)
             .environment(\.notchPresentation, true)
+            .environment(\.agentAccountPrivacyExpanded, service.expanded)
+            .environment(\.agentAccountPrivacyGeneration, service.accountPrivacyGeneration)
             .environment(\.notchGlassSurface, usesGlassSurface)
             .tint(.white)
             .accessibilityIdentifier("notch.surface")

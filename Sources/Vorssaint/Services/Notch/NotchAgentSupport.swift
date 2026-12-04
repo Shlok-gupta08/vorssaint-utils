@@ -4,6 +4,20 @@
 import CoreGraphics
 import Foundation
 
+/// Reveal is scoped to one account and one expanded presentation.
+struct NotchAgentAccountPrivacy {
+    private var revealedAccount: String?
+    private var revealedGeneration = -1
+    mutating func toggle(_ account: String, generation: Int = 0) {
+        revealedAccount = revealedAccount == account && revealedGeneration == generation ? nil : account
+        revealedGeneration = generation
+    }
+    mutating func hide() { revealedAccount = nil }
+    func isRevealed(_ account: String, expanded: Bool, generation: Int = 0) -> Bool {
+        expanded && revealedAccount == account && revealedGeneration == generation
+    }
+}
+
 /// The cards the AI page can show, in the order a person arranges them. Raw
 /// values are stored in the saved order, so cases are never renamed.
 enum NotchAgentCard: String, CaseIterable, Identifiable {

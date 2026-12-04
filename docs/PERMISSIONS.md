@@ -4,6 +4,27 @@ Vorssaint asks for a macOS permission only when a feature actually needs it, and
 
 You can review or change every grant in System Settings, under Privacy and Security, and reset them whenever you like. The [troubleshooting guide](TROUBLESHOOTING.md) shows how.
 
+## Guided setup
+
+Choose **Features & Permissions → Permissions → Set Up Permissions** (also
+available during onboarding) to configure access in one guided session. Review
+the checked permissions, then start. Native prompts run one at a time; granted
+permissions are skipped. For permissions that require a system toggle, the
+guide opens the exact pane and continues when it detects the grant. **Skip for
+Now** leaves that permission ungranted. If macOS requests a relaunch, reopen
+the guide and choose **Resume Unfinished Setup**.
+
+This flow never resets existing permissions, changes the TCC database, or
+changes your security settings. System audio setup briefly creates and destroys
+an unmuted permission-check tap without starting a stream or recording. Folder
+access remains scoped to folders you choose. Music-player Automation and App
+Management may still need approval on first use because macOS does not expose
+a general grant or preflight API for them.
+
+An administrator password cannot replace macOS privacy consent or make it
+permanent. Grants normally persist for the same signed app; revoked grants,
+system renewals, and signing identity changes can require approval again.
+
 | Permission | Optional | Powers |
 |---|---|---|
 | Accessibility | Yes | Scroll direction, Window Layout, the app and window switcher, Dock Preview, Dock click to minimize, middle click, paste as plain text, Finder cut and paste, quit on close, radial menu key actions, optional notch notification mirroring and keyboard feedback |

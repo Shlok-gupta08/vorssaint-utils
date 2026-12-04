@@ -44,6 +44,8 @@ enum UpdateAdminInstallContract {
         let s = Text()
     }
     class Fixture {
+        var downloadSHA256: String?
+        var availableVersion: String?
         func abortInstall(dmgPath: String, offered: String?) { events.append("offer \(offered ?? "")") }
     }
 

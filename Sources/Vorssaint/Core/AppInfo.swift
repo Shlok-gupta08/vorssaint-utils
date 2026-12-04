@@ -8,7 +8,8 @@ enum AppInfo {
     static let name = "Vorssaint"
     static let copyright = "© 2026 Vorssaint"
     static let websiteURL = URL(string: "https://vorssaint.com")!
-    static let repositoryURL = URL(string: "https://github.com/vorssaint/vorssaint-utils")!
+    static let repositorySlug = "Shlok-gupta08/vorssaint-utils"
+    static let repositoryURL = URL(string: "https://github.com/\(repositorySlug)")!
     static let coffeeURL = URL(string: "https://buymeacoffee.com/vorssaint")!
     static let discordURL = URL(string: "https://discord.gg/M6BwWH4BJp")!
     static let socialURL = URL(string: "https://x.com/vorssaint")!
@@ -20,7 +21,7 @@ enum AppInfo {
     }
 
     /// True for the local "Vorssaint (Developer)" build (bundle id ends in `.dev`).
-    /// It is never published and never auto-updates; all work is tested here first.
+    /// Its update asset stays separate so installing an update retains its settings domain.
     static var isDeveloperBuild: Bool {
         (Bundle.main.bundleIdentifier ?? "").hasSuffix(".dev")
     }

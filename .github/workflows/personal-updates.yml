@@ -1,0 +1,56 @@
+name: Personal app updates
+
+on:
+  push:
+    branches: [main, dev/combined-features]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-app-updates
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'Shlok-gupta08/vorssaint-utils'
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set update build number
+        run: echo "VORSSAINT_BUILD_NUMBER=$(date -u '+%Y%m%d%H%M%S')" >> "$GITHUB_ENV"
+      - name: Run tests
+        run: ./build.sh --test
+      - name: Build release app
+        run: |
+          ./build.sh
+          mkdir -p dist/personal
+          hdiutil create -volname Vorssaint -srcfolder build/stage -format UDZO dist/personal/Vorssaint.dmg
+          hdiutil verify dist/personal/Vorssaint.dmg
+      - name: Build developer app
+        run: |
+          ./build.sh --dev --optimized
+          hdiutil create -volname 'Vorssaint Developer' -srcfolder build/stage.noindex -format UDZO dist/personal/Vorssaint-Developer.dmg
+          hdiutil verify dist/personal/Vorssaint-Developer.dmg
+      - name: Publish complete update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)
+          TAG="v${VERSION}+build.${VORSSAINT_BUILD_NUMBER}"
+          NOTES="$RUNNER_TEMP/update-notes.md"
+          git log -1 --format='%s%n%nCommit: %H' > "$NOTES"
+          printf '\nBuilt from `%s`. Install from Vorssaint to preserve your app variant and settings.\n' "$GITHUB_REF_NAME" >> "$NOTES"
+          ARGS=()
+          if [[ "$VERSION" == *-* ]]; then ARGS+=(--prerelease); fi
+          gh release create "$TAG" dist/personal/*.dmg --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Vorssaint $VERSION · Build $VORSSAINT_BUILD_NUMBER" \
+            --notes-file "$NOTES" --draft "${ARGS[@]}"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

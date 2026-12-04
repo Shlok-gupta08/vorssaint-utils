@@ -27,6 +27,13 @@ Vorssaint 3.5.0 introduces a ground-up redesigned Settings experience with 14 fo
 
 ## [Unreleased]
 
+### Personal fork updates
+- Account names now appear as small blurred labels beside the provider title. Click to reveal; collapsing the island, switching accounts, or leaving the card hides them again, including live activity rows and accessibility labels.
+- Added Guided Permission Setup in onboarding and Features & Permissions: sequential native requests, direct settings shortcuts, existing-grant detection, explicit skips, and resumable unfinished setup. macOS privacy consent remains under the user's control.
+- Antigravity CLI quota follows the active Keychain login, clears the old account's reading on switch, rejects in-flight results for a previous login, and refreshes every 15 seconds. The expanded-card account toggle shows the detected account email.
+- App links and self-updates use `Shlok-gupta08/vorssaint-utils`. Settings has a pinned download/install footer, background downloads, and explicit installation with a pre-update settings snapshot and variant-preserving replacement.
+- Added a push-build workflow for `main` and `dev/combined-features` that publishes separate Release and Developer update assets with increasing build numbers and SHA-256 verification.
+
 ### Summary
 On macOS 27 the Volume mixer can send a single app to an AirPlay speaker, clipboard searches highlight what they matched, and screenshots gain a Full screen button, an optional confirmation preview and a shortcut that uploads the latest capture as a temporary link. Dynamic Island gains Watch, a page that reads any part of a window and speaks up when it changes, finishes or shows what you are waiting for, and its AI Agents page adds OpenCode and picks up where the last launch stopped instead of reading every log again. Volume and mute keys follow what the output really does after the Mac wakes, and brightness and volume keys pressed with Option, Command or Control reach macOS again.
 

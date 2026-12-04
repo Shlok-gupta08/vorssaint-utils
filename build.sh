@@ -691,6 +691,12 @@ cp build/VorssaintDictationWorker "$STAGE/Contents/MacOS/VorssaintDictationWorke
 cp Resources/com.vorssaint.utils.fan-control.plist \
     "$STAGE/Contents/Library/LaunchDaemons/$FAN_HELPER_ID.plist"
 cp Resources/Info.plist "$STAGE/Contents/Info.plist"
+UPDATE_BUILD_NUMBER="${VORSSAINT_BUILD_NUMBER:-$(date -u '+%Y%m%d%H%M%S')}"
+if [[ "$UPDATE_BUILD_NUMBER" != <-> ]]; then
+    echo "Invalid update build number" >&2
+    exit 1
+fi
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $UPDATE_BUILD_NUMBER" "$STAGE/Contents/Info.plist"
 cp CHANGELOG.md "$STAGE/Contents/Resources/CHANGELOG.md"
 for lproj in Resources/*.lproj(N); do
     cp -R "$lproj" "$STAGE/Contents/Resources/"

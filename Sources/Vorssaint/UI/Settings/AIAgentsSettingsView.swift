@@ -182,7 +182,7 @@ struct AIAgentsSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Show account in expanded view")
                             .font(.subheadline.weight(.medium))
-                        Text("Display the active account name and quota source on expanded island cards so you can see which account is being fetched.")
+                        Text("Show a blurred account label beside the provider name. Click to reveal it; closing the island hides it again.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

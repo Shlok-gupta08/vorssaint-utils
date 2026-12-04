@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Vorssaint
 
 import Foundation
+import CryptoKit
+import LocalAuthentication
+import Security
 
 private final class AgentQuotaRedirectPolicy: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -43,6 +46,36 @@ enum AgentAntigravityQuotaSource: String, CaseIterable, Identifiable {
 /// Quotas remain available via the official Antigravity CLI (`agy /usage`) and,
 /// optionally, via signed-in T3 Antigravity OAuth token profiles.
 final class AgentAntigravityQuota {
+    struct CLIIdentity: Equatable {
+        let fingerprint: String
+        let label: String?
+
+        static func decode(_ raw: Data) -> CLIIdentity {
+            var data = raw
+            if let text = String(data: raw, encoding: .utf8), text.hasPrefix("go-keyring-base64:"),
+               let decoded = Data(base64Encoded: String(text.dropFirst("go-keyring-base64:".count))) {
+                data = decoded
+            }
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let email = (json?["id_token_email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CLIIdentity(fingerprint: SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined(),
+                               label: email.flatMap { !$0.isEmpty && $0.count <= 320 ? $0 : nil })
+        }
+    }
+
+    /// Read the same credential slot as agy, without prompting or retaining tokens.
+    static func cliIdentity() -> CLIIdentity? {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword,
+            kSecAttrService: "gemini", kSecAttrAccount: "antigravity",
+            kSecReturnData: true, kSecUseAuthenticationContext: context]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return CLIIdentity(fingerprint: "signed-out", label: nil) }
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return CLIIdentity.decode(data)
+    }
     struct CredentialSource: Equatable {
         let accountID: String
         let label: String
@@ -152,6 +185,7 @@ final class AgentAntigravityQuota {
         let accountLabel: String?
         let observedAt: Date
         let windows: [CachedWindow]
+        var identityFingerprint: String? = nil
     }
 
     private static let quotaCacheDefaultsKey = "notchAgentsAntigravityQuotaCache"
@@ -169,11 +203,17 @@ final class AgentAntigravityQuota {
     private var lastFileModified: [String: Date] = [:]
     private var hydratedCache = false
     private var cliProcess: Process?
+    private var currentCLIIdentity: CLIIdentity?
+    private var cliGeneration = 0
+    private let readCLIIdentity: () -> CLIIdentity?
 
     init(queue: DispatchQueue, home: URL = FileManager.default.homeDirectoryForCurrentUser,
          defaults: UserDefaults = .standard,
-         configuration: URLSessionConfiguration? = nil, changed: @escaping (AgentLimits) -> Void) {
+         configuration: URLSessionConfiguration? = nil,
+         readCLIIdentity: @escaping () -> CLIIdentity? = { AgentAntigravityQuota.cliIdentity() },
+         changed: @escaping (AgentLimits) -> Void) {
         self.home = home; self.defaults = defaults; self.queue = queue; self.changed = changed
+        self.readCLIIdentity = readCLIIdentity
         let config = configuration ?? URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 10
@@ -195,6 +235,21 @@ final class AgentAntigravityQuota {
     func poll(now: Date, force: Bool = false) {
         guard !stopped else { return }
         let cliAccount = Self.cliAccount(home: home, defaults: defaults)
+        let identity = cliAccount != nil
+            ? (readCLIIdentity() ?? CLIIdentity(fingerprint: "unavailable", label: nil))
+            : CLIIdentity(fingerprint: "unavailable", label: nil)
+        if let cliAccount, identity != currentCLIIdentity {
+            currentCLIIdentity = identity
+            cliGeneration += 1
+            if let cliProcess, cliProcess.isRunning { cliProcess.terminate() }
+            cliProcess = nil
+            lastCLIPoll = .distantPast
+            // Clear the previous login's quota immediately, even if the next
+            // request fails or an old process finishes after account switching.
+            changed(AgentLimits(provider: .antigravity, windows: [], observedAt: now,
+                                source: .account, accountID: cliAccount.id,
+                                accountLabel: identity.label ?? cliAccount.label))
+        }
         let sources = Self.credentialSources(home: home, defaults: defaults).filter { $0.accountID != cliAccount?.id }
         if !hydratedCache {
             hydratedCache = true
@@ -204,7 +259,8 @@ final class AgentAntigravityQuota {
             }
             deliverCachedLimits(for: cachedTargets)
         }
-        if let cliAccount, force || now.timeIntervalSince(lastCLIPoll) >= 300 {
+        if let cliAccount, identity.fingerprint != "signed-out",
+           force || now.timeIntervalSince(lastCLIPoll) >= 15 {
             lastCLIPoll = now
             pollCLI(account: cliAccount)
         }
@@ -270,9 +326,13 @@ final class AgentAntigravityQuota {
         guard !stopped, cliProcess == nil,
               let executable = Self.agyExecutable(home: home) else { return }
         let process = Process()
+        let generation = cliGeneration
+        let identity = currentCLIIdentity
+        var resolvedAccount = account
+        resolvedAccount.label = identity?.label ?? account.label
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"]
+        process.arguments = ["usage", "--json"]
         process.currentDirectoryURL = home
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
@@ -293,10 +353,17 @@ final class AgentAntigravityQuota {
             }
             process.waitUntilExit()
             let result = process.terminationStatus == 0
-                ? Self.cliLimits(data, account: account, observedAt: Date()) : nil
+                ? Self.cliLimits(data, account: resolvedAccount, observedAt: Date()) : nil
             self?.queue.async { [weak self] in
-                guard let self, !self.stopped, self.cliProcess === process else { return }
+                guard let self, !self.stopped, self.cliProcess === process,
+                      self.cliGeneration == generation else { return }
                 self.cliProcess = nil
+                // The login can change while agy is running, between timer ticks.
+                let latest = self.readCLIIdentity() ?? CLIIdentity(fingerprint: "unavailable", label: nil)
+                if latest != identity {
+                    self.poll(now: Date(), force: true)
+                    return
+                }
                 // Failures preserve the prior reading's timestamp, so stale
                 // limits never appear to be a successful refresh.
                 guard let result else { return }
@@ -307,10 +374,14 @@ final class AgentAntigravityQuota {
     }
 
     private func deliverCachedLimits(for targets: [(accountID: String, label: String)]) {
-        guard let data = UserDefaults.standard.data(forKey: Self.quotaCacheDefaultsKey),
+        guard let data = defaults.data(forKey: Self.quotaCacheDefaultsKey),
               let saved = try? JSONDecoder().decode([String: CachedAccountLimits].self, from: data) else { return }
         for target in targets {
             guard let entry = saved[target.accountID] else { continue }
+            if target.accountID == Self.cliAccount(home: home, defaults: defaults)?.id {
+                guard let identity = currentCLIIdentity,
+                      entry.identityFingerprint == identity.fingerprint else { continue }
+            }
             let windows = entry.windows.map {
                 AgentLimitWindow(
                     id: $0.id,
@@ -329,7 +400,7 @@ final class AgentAntigravityQuota {
                 observedAt: entry.observedAt,
                 source: .account,
                 accountID: target.accountID,
-                accountLabel: target.label
+                accountLabel: entry.accountLabel ?? target.label
             ))
         }
     }
@@ -337,7 +408,7 @@ final class AgentAntigravityQuota {
     private func saveCachedLimits(_ limits: AgentLimits) {
         guard let accountID = limits.accountID else { return }
         var saved: [String: CachedAccountLimits] = [:]
-        if let data = UserDefaults.standard.data(forKey: Self.quotaCacheDefaultsKey),
+        if let data = defaults.data(forKey: Self.quotaCacheDefaultsKey),
            let decoded = try? JSONDecoder().decode([String: CachedAccountLimits].self, from: data) {
             saved = decoded
         }
@@ -355,10 +426,12 @@ final class AgentAntigravityQuota {
                     resetsAt: $0.resetsAt,
                     disabled: $0.disabled
                 )
-            }
+            },
+            identityFingerprint: limits.accountID == Self.cliAccount(home: home, defaults: defaults)?.id
+                ? currentCLIIdentity?.fingerprint : nil
         )
         if let encoded = try? JSONEncoder().encode(saved) {
-            UserDefaults.standard.set(encoded, forKey: Self.quotaCacheDefaultsKey)
+            defaults.set(encoded, forKey: Self.quotaCacheDefaultsKey)
         }
     }
 

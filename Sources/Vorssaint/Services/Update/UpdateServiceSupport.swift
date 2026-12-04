@@ -7,6 +7,23 @@ import Foundation
 /// Pure helpers for checking and comparing application versions according to
 /// Semantic Versioning 2.0.0, handling stable and pre-release (beta, rc, alpha) channels.
 enum UpdateServiceSupport {
+    static func buildNumber(in version: String) -> Int64? {
+        guard let metadata = version.components(separatedBy: "+build.").dropFirst().first,
+              !metadata.isEmpty, metadata.allSatisfy(\.isNumber) else { return nil }
+        return Int64(metadata)
+    }
+
+    static func trustedDigest(_ value: String?) -> String? {
+        guard let value, value.hasPrefix("sha256:") else { return nil }
+        let hex = String(value.dropFirst(7)).lowercased()
+        return hex.count == 64 && hex.allSatisfy { "0123456789abcdef".contains($0) } ? hex : nil
+    }
+
+    static func isRepositoryAsset(_ url: URL, repository: String) -> Bool {
+        url.scheme == "https" && url.host == "github.com"
+            && url.path.hasPrefix("/\(repository)/releases/download/")
+            && url.user == nil && url.password == nil
+    }
 
     static func sha256Matches(_ data: Data, expectedHex: String) -> Bool {
         guard expectedHex.utf8.count == SHA256.byteCount * 2 else { return false }
@@ -143,12 +160,14 @@ enum UpdateServiceSupport {
         let dmgURL: URL?
         let dmgExpectedBytes: Int64?
         let body: String?
+        var sha256: String? = nil
     }
 
     /// Selects the best update candidate from a list of releases based on channel preferences.
     static func selectUpdate(from candidates: [ReleaseCandidate],
                              currentVersion: String,
-                             includeBetas: Bool) -> ReleaseCandidate? {
+                             includeBetas: Bool,
+                             currentBuild: Int64 = 0) -> ReleaseCandidate? {
         let eligible = candidates.filter { candidate in
             guard !candidate.isDraft else { return false }
             guard candidate.dmgURL != nil else { return false }
@@ -159,14 +178,17 @@ enum UpdateServiceSupport {
             if !includeBetas && isBeta {
                 return false
             }
-            return isNewer(candidate.tagName, than: currentVersion)
+            if isNewer(candidate.tagName, than: currentVersion) { return true }
+            return parsed == SemanticVersion(raw: currentVersion)
+                && (buildNumber(in: candidate.tagName) ?? 0) > currentBuild
         }
 
         // Sort candidate versions in descending order (highest version first)
         return eligible.sorted { (lhs, rhs) -> Bool in
             guard let vL = SemanticVersion(raw: lhs.tagName),
                   let vR = SemanticVersion(raw: rhs.tagName) else { return false }
-            return vL > vR
+            if vL != vR { return vL > vR }
+            return (buildNumber(in: lhs.tagName) ?? 0) > (buildNumber(in: rhs.tagName) ?? 0)
         }.first
     }
 }

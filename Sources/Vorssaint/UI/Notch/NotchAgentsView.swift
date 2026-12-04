@@ -186,12 +186,12 @@ private struct NotchAgentLimitsCard: View {
         return snapshot.limits[provider]
     }
 
-    private var cardTitle: String {
+    private var privateAccountLabel: String? {
         if showAccountName {
-            if let accountLabel, !accountLabel.isEmpty { return accountLabel }
             if let activeLabel = activeLimits?.accountLabel, !activeLabel.isEmpty { return activeLabel }
+            if let accountLabel, !accountLabel.isEmpty { return accountLabel }
         }
-        return provider.displayName
+        return nil
     }
 
     private var accountSourceTag: String? {
@@ -251,8 +251,8 @@ private struct NotchAgentLimitsCard: View {
         let windows = windows
         NotchAgentCardChrome {
             VStack(alignment: .leading, spacing: 6) {
-                NotchAgentCardHeader(title: cardTitle, symbol: provider.symbol, tint: cardTint,
-                                     provider: provider) {
+                NotchAgentCardHeader(title: provider.displayName, symbol: provider.symbol, tint: cardTint,
+                                     provider: provider, accountLabel: privateAccountLabel) {
                     HStack(spacing: 4) {
                         if let sourceTag = accountSourceTag { NotchAgentChip(text: sourceTag, tint: cardTint) }
                         if let plan = snapshot.plans[provider] { NotchAgentChip(text: plan.name, tint: cardTint) }
@@ -563,6 +563,7 @@ private struct NotchAgentSpendCard: View {
 // MARK: Now
 
 private struct NotchAgentLiveCard: View {
+    @AppStorage(DefaultsKey.notchAgentsShowAccountName) private var showAccount = true
     let snapshot: AgentUsageSnapshot
     let providers: [AgentProvider]
     let text: NotchAgentStrings
@@ -597,7 +598,6 @@ private struct NotchAgentLiveCard: View {
     }
 
     private func row(_ session: AgentLiveSession, now: Date) -> some View {
-        let showAccount = UserDefaults.standard.object(forKey: DefaultsKey.notchAgentsShowAccountName) as? Bool ?? true
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
                 NotchAgentGlyph(provider: session.provider, size: 9)
@@ -614,14 +614,18 @@ private struct NotchAgentLiveCard: View {
             // Tokens the agent wrote, as its own window counts them; every
             // call also reads the whole context again, which the tooltip and
             // the cost include.
-            Text([showAccount ? (session.accountLabel ?? "") : "",
-                  AgentPricing.displayName(session.model),
+            HStack(spacing: 4) {
+                if showAccount, let account = session.accountLabel, !account.isEmpty {
+                    NotchAgentPrivateAccountLabel(account: account)
+                }
+                Text([AgentPricing.displayName(session.model),
                   session.tokens.output > 0 ? text.written(AgentFormat.tokens(session.tokens.output)) : "",
                   session.cost > 0 ? AgentFormat.cost(session.cost) : ""]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            }
         }
         .help(text.tokens(AgentFormat.tokens(session.tokens.total)) + " · "
               + text.cached(AgentFormat.percent(session.tokens.cacheHitRate ?? 0)))

@@ -43,6 +43,7 @@ struct NotchAgentCardHeader<Accessory: View>: View {
     var tint: Color = .secondary
     /// A card about one agent wears its mark instead of the symbol.
     var provider: AgentProvider? = nil
+    var accountLabel: String? = nil
     @ViewBuilder var accessory: Accessory
 
     var body: some View {
@@ -61,10 +62,57 @@ struct NotchAgentCardHeader<Accessory: View>: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.9))
                 .lineLimit(1)
+                .layoutPriority(1)
+            if let accountLabel { NotchAgentPrivateAccountLabel(account: accountLabel) }
             Spacer(minLength: 4)
             accessory
         }
         .frame(height: 17)
+    }
+}
+
+private struct NotchAgentAccountExpandedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+private struct NotchAgentAccountGenerationKey: EnvironmentKey { static let defaultValue = 0 }
+
+extension EnvironmentValues {
+    var agentAccountPrivacyGeneration: Int {
+        get { self[NotchAgentAccountGenerationKey.self] }
+        set { self[NotchAgentAccountGenerationKey.self] = newValue }
+    }
+    var agentAccountPrivacyExpanded: Bool {
+        get { self[NotchAgentAccountExpandedKey.self] }
+        set { self[NotchAgentAccountExpandedKey.self] = newValue }
+    }
+}
+
+struct NotchAgentPrivateAccountLabel: View {
+    let account: String
+    @State private var privacy = NotchAgentAccountPrivacy()
+    @Environment(\.agentAccountPrivacyExpanded) private var expanded
+    @Environment(\.agentAccountPrivacyGeneration) private var generation
+    private var revealed: Bool { privacy.isRevealed(account, expanded: expanded, generation: generation) }
+
+    var body: some View {
+        Button { privacy.toggle(account, generation: generation) } label: {
+            Text(account)
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .blur(radius: revealed ? 0 : 4)
+                .accessibilityHidden(true)
+                .frame(maxWidth: 105, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!expanded)
+        .help(revealed ? "Click to hide account" : "Click to reveal account")
+        .accessibilityLabel(revealed ? "Account: \(account). Click to hide" : "Hidden account. Click to reveal")
+        .onChange(of: expanded) { _, value in if !value { privacy.hide() } }
+        .onChange(of: account) { privacy.hide() }
+        .onDisappear { privacy.hide() }
     }
 }
 

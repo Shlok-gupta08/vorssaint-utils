@@ -268,7 +268,11 @@ final class AgentAntigravityActivity {
             self.queue.async { [weak self] in
                 guard let self, !self.stopped, self.generation == generation else { return }
                 self.limitsInFlight = false
-                if let reading { self.deliverLimits(reading) }
+                // A long-running IDE/hub can still hold the previous login.
+                // Official CLI mode must only use the fresh CLI credential.
+                if let reading, !AgentAntigravityQuotaSource.current().includesOfficialCLI {
+                    self.deliverLimits(reading)
+                }
                 // Always poll per-account cloud quotas as well so secondary T3 Antigravity
                 // accounts (e.g. Antigravity 2) fetch their own independent quota instead of
                 // being shadowed by a single local IDE hub.
@@ -311,7 +315,8 @@ final class AgentAntigravityActivity {
         let key = limits.accountID ?? limits.provider.rawValue
         let previous = previousLimitsByKey[key]
         guard previous?.windows != limits.windows
-            || limits.observedAt != previous?.observedAt else { return }
+            || limits.observedAt != previous?.observedAt
+            || limits.accountLabel != previous?.accountLabel else { return }
         previousLimitsByKey[key] = limits
         limitsChanged?(limits)
     }

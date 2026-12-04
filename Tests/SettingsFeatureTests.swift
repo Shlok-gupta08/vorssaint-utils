@@ -13,6 +13,17 @@ import VMStatisticsCompat
 
 enum SettingsFeatureTests {
     static func run(_ suite: TestSuite) {
+        var setupPlan = PermissionSetupPlan(requested: [.fullDiskAccess, .camera, .camera, .accessibility], granted: [.camera])
+        suite.expect(setupPlan.pending == [.accessibility, .fullDiskAccess],
+                     "guided setup deduplicates permissions and skips grants already verified")
+        setupPlan.completeCurrent()
+        suite.expect(setupPlan.pending == [.fullDiskAccess] && setupPlan.skipped.isEmpty,
+                     "permission setup advances only the completed request")
+        setupPlan.completeCurrent(skipped: true)
+        suite.expect(setupPlan.pending.isEmpty && setupPlan.skipped == [.fullDiskAccess],
+                     "skipping a permission records unfinished consent without pretending it was granted")
+        let resumed = PermissionSetupPlan(requested: [.microphone, .calendar], granted: [.microphone])
+        suite.expect(resumed.pending == [.calendar], "resumed setup rechecks grants instead of requesting them twice")
         let isCodeLine: (String) -> Bool = {
             !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//")
         }

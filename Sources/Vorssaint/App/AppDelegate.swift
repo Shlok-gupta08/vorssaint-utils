@@ -2241,7 +2241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     /// The pre-install update preview, shown before any download from BOTH the
     /// Settings install button and the menu panel's update banner (the blue
     /// button most people use), so the changelog is always seen first. In the
-    /// Developer build `downloadAndInstall()` is a no-op, so confirming is safe.
+    /// The confirmation installs the matching Release or Developer asset.
     func showUpdatePreview() {
         guard case let .available(version) = UpdateService.shared.state else { return }
         closePopover()

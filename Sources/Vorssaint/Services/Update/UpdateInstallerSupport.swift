@@ -23,8 +23,10 @@ enum UpdateInstallerSupport {
     /// $4 result marker path, $5 uid to relaunch as (used when running as
     /// root, where a plain `open` could launch the app as root), $6 expected
     /// version from the trusted release tag.
-    static func installerScript() -> String {
-        """
+    static func installerScript(expectedSHA256: String? = nil,
+                                bundleIdentifier: String = "com.vorssaint.utils",
+                                expectedBuild: String? = nil) -> String {
+        var script = """
         #!/bin/sh
         APP="$1"; DMG="$2"; PID="$3"; RESULT="$4"; ASUSER="$5"; EXPECTED_VERSION="$6"
         SCRIPT="$0"
@@ -163,6 +165,36 @@ enum UpdateInstallerSupport {
         relaunch "$LAUNCH"
         cleanup_script
         """
+        if let expectedSHA256 {
+            guard expectedSHA256.count == 64,
+                  expectedSHA256.allSatisfy({ "0123456789abcdef".contains($0) }),
+                  !bundleIdentifier.isEmpty,
+                  bundleIdentifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-".contains($0)) }),
+                  expectedBuild == nil || expectedBuild!.allSatisfy(\.isNumber) else {
+                return "#!/bin/sh\nexit 1\n"
+            }
+            // Fork builds are authenticated by the SHA-256 returned over TLS
+            // by the selected repository's Releases API. Verify again here
+            // after quitting, then check bundle identity and signature integrity.
+            script = script.replacingOccurrences(
+                of: "if ! /usr/bin/codesign -v --strict -R=\"$DMG_VERIFY_REQ\" \"$DMG\" 2>/dev/null; then",
+                with: "if [ \"$(/usr/bin/shasum -a 256 \"$DMG\" | /usr/bin/awk '{print $1}')\" != '\(expectedSHA256)' ]; then")
+            script = script.replacingOccurrences(
+                of: "VERIFY_REQ='identifier \"com.vorssaint.utils\" and anchor apple generic and certificate leaf[subject.OU] = \"3D485NHW29\"'",
+                with: "VERIFY_REQ='identifier \"\(bundleIdentifier)\"'")
+            // An ad-hoc signed CI build has no Apple notarization ticket. Its
+            // repository digest and strict bundle signature are the trust gates.
+            script = script.replacingOccurrences(of: "GATEKEEPER_OK=0", with: "GATEKEEPER_OK=1")
+            script = script.replacingOccurrences(of: "DEST=\"$DIR/$NAME\"", with: "DEST=\"$APP\"\n    NAME=\"$(/usr/bin/basename \"$APP\")\"")
+            let identityCheck = "[ \"$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' \"$STAGE/Contents/Info.plist\")\" = '\(bundleIdentifier)' ]"
+            var versionCheck = "if [ \"$BUNDLE_VERSION\" = \"$EXPECTED_VERSION\" ] && \(identityCheck)"
+            if let expectedBuild {
+                versionCheck += " && [ \"$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' \"$STAGE/Contents/Info.plist\")\" = '\(expectedBuild)' ]"
+            }
+            script = script.replacingOccurrences(of: "if [ \"$BUNDLE_VERSION\" = \"$EXPECTED_VERSION\" ]; then",
+                                                 with: versionCheck + "; then")
+        }
+        return script
     }
 
     /// Single-quotes a string for POSIX sh, closing and reopening the quote
@@ -182,8 +214,12 @@ enum UpdateInstallerSupport {
                                        pid: Int32,
                                        resultPath: String,
                                        uid: uid_t,
-                                       expectedVersion: String) -> String {
-        let script = shellSingleQuoted(installerScript())
+                                       expectedVersion: String,
+                                       expectedSHA256: String? = nil,
+                                       bundleIdentifier: String = "com.vorssaint.utils",
+                                       expectedBuild: String? = nil) -> String {
+        let script = shellSingleQuoted(installerScript(expectedSHA256: expectedSHA256,
+            bundleIdentifier: bundleIdentifier, expectedBuild: expectedBuild))
         let args = [appPath, dmgPath, "\(pid)", resultPath, "\(uid)", expectedVersion]
             .map(shellSingleQuoted)
             .joined(separator: " ")
