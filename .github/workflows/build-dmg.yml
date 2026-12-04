@@ -38,7 +38,6 @@ jobs:
           persist-credentials: false
 
       - name: Set up Developer ID signing (if configured)
-        if: ${{ secrets.SIGNING_CERT_P12 != '' && secrets.SIGNING_CERT_PASSWORD != '' }}
         env:
           SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
           SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
