@@ -919,7 +919,22 @@ if (( !DEV || !INSTALL )); then
             codesign --verify --deep --strict "$BUILD_STAGE"
         fi
     fi
+    # Keep staged dev bundles out of LaunchServices so Spotlight never shows a
+    # duplicate entry alongside /Applications/Vorssaint (Developer).app.
+    if (( DEV )); then
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+            -u "$PWD/$BUILD_STAGE" >/dev/null 2>&1 || true
+    fi
     echo "✓ Bundle ready: $BUILD_STAGE"
+else
+    # Installing a Developer build clears any prior staged dev bundle so only
+    # the /Applications bundle remains registered with Spotlight/LaunchServices.
+    STALE_DEV_STAGE="build/stage.noindex/$APP_NAME.app"
+    if [[ -d "$STALE_DEV_STAGE" ]]; then
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+            -u "$PWD/$STALE_DEV_STAGE" >/dev/null 2>&1 || true
+        rm -rf "$STALE_DEV_STAGE"
+    fi
 fi
 
 if (( INSTALL )); then

@@ -66,10 +66,12 @@ copy or swap keeps or restores the previous app. Settings, enrollment data,
 and Keychain items remain in their existing domains; an automatic settings
 snapshot is saved before the installer starts.
 
-CI builds do not use upstream's Apple signing identity. Without a consistent
-signing certificate, macOS privacy permissions can require granting again
-after a CI update even though settings are retained. To preserve those grants
-across machines, configure a stable signing identity for this repository's workflow.
+Published `main` builds are signed in the protected `production-updates`
+environment using the repository's stable `Vorssaint Utils Signing` identity
+(`VORSSAINT_SIGNING_P12_BASE64` / `VORSSAINT_SIGNING_P12_PASSWORD`) so macOS
+privacy permissions (Accessibility, Screen Recording, Camera, Microphone) stay
+intact across updates for both Developer and Release installations. Development
+and pull-request jobs never receive the signing key.
 
 For public distribution, use a dedicated Apple Developer ID Application
 certificate, notarize and staple releases, and keep that private key in a
