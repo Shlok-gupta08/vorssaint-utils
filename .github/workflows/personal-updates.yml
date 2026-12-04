@@ -1,35 +1,46 @@
-name: Personal app updates
+name: Build & app updates
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: personal-app-updates
-  cancel-in-progress: true
+  group: app-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
+    name: Validate & package
     if: github.repository == 'Shlok-gupta08/vorssaint-utils'
     runs-on: macos-26
     timeout-minutes: 45
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      build_number: ${{ steps.metadata.outputs.build_number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Set update build number
-        run: echo "VORSSAINT_BUILD_NUMBER=$(date -u '+%Y%m%d%H%M%S')" >> "$GITHUB_ENV"
+        id: metadata
+        run: |
+          BUILD_NUMBER=$(date -u '+%Y%m%d%H%M%S')
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)
+          echo "VORSSAINT_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Run tests
         run: |
           ./build.sh --test
           python3 Tests/UpdateFeedTests.py
       - name: Build release app
+        if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
         run: |
           ./build.sh
           mkdir -p dist/personal
@@ -43,17 +54,41 @@ jobs:
       - name: Save verified update packages
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: personal-update-${{ github.sha }}
+          name: app-packages-${{ github.sha }}
           path: dist/personal/*.dmg
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+  publish:
+    name: Publish user update
+    needs: build
+    if: >-
+      github.repository == 'Shlok-gupta08/vorssaint-utils' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production-updates
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+      VORSSAINT_BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download verified update packages
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "app-packages-$GITHUB_SHA" --dir dist/personal
+          test -f dist/personal/Vorssaint.dmg
+          test -f dist/personal/Vorssaint-Developer.dmg
       - name: Publish complete update
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)
           TAG="v${VERSION}+build.${VORSSAINT_BUILD_NUMBER}"
           NOTES="$RUNNER_TEMP/update-notes.md"
           git log -1 --format='%s%n%nCommit: %H' > "$NOTES"
@@ -65,8 +100,5 @@ jobs:
             --notes-file "$NOTES" --draft --prerelease="$PRERELEASE"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
       - name: Publish static update feed
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)
           python3 Tools/publish-update-feed.py "$GITHUB_REPOSITORY" "v${VERSION}+build.${VORSSAINT_BUILD_NUMBER}"

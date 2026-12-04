@@ -12,17 +12,39 @@ They do not call the GitHub Releases API, so shared-IP API rate limits cannot
 block routine checks and no GitHub token is needed in the app. ETags avoid
 downloading unchanged feeds. Temporary 403/429 responses respect retry times.
 
-`.github/workflows/personal-updates.yml` is the single automatic pipeline for
-pushes to `main`, and can also run manually from Actions. It runs the test
-suite, builds separate Release and Developer apps, and publishes both DMGs
-together. Source-only pushes cannot be installed until the workflow finishes
+`.github/workflows/personal-updates.yml` is the single automatic build pipeline.
+On `main`, it runs the test suite, builds separate Release and Developer apps,
+and publishes both DMGs together. Source-only pushes cannot be installed until the workflow finishes
 publishing its release. Until the first successful publication, there is no
 downloadable update for the app to offer.
 
-`main` is the publishing branch. Other source branches are saved work and do
-not start push builds. The separate compatibility CI runs for pull requests
-or manually; Build & Release DMG runs only for version tags or manually.
-This avoids rebuilding the same source through three workflows on two branches.
+## Release and testing branches
+
+| Branch | Purpose | Automation |
+| --- | --- | --- |
+| `main` | Approved changes distributed to users | Tests, both app variants, verified artifacts, release and update feed |
+| `develop` | Next changes being tested | Tests and a Developer DMG artifact; no user release or feed update |
+| `feature/...`, `test/...`, `fix/...` | Temporary work based on `develop` | Checks when a pull request targets `develop` or `main` |
+| `updates` | Generated public update feed | Maintained by the publishing job; never a source branch |
+
+Start temporary work from `develop`. Open a pull request into `develop` when
+ready for integration, and install its Developer DMG artifact or build locally
+for testing. Artifacts are available on the Actions run for seven days.
+After testing and user approval, open a pull request from `develop` to `main`.
+That pull request checks both app variants. Merging it starts the user update
+pipeline. A test push or pull request never publishes an update.
+
+`main` requires a pull request and the `Validate & package` check, including for
+admins. No second reviewer is required for solo maintenance. Force pushes and
+branch deletion are disabled. The `production-updates` environment permits
+only `main`, and only the publish job receives release write access.
+
+The workflow can also run manually: selecting `develop` produces a test build;
+selecting `main` publishes an approved build. Compatibility CI is manual only.
+Package DMG is available for manual packaging, without publishing. These
+workflows do not duplicate normal branch push tests.
+
+## Verified installation
 
 After publishing both assets, the workflow runs `Tools/publish-update-feed.py`.
 This reads GitHub's release metadata using the workflow token and updates only
