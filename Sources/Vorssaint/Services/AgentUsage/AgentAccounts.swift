@@ -51,6 +51,19 @@ struct AgentAccount: Codable, Equatable, Identifiable {
             || (t3InstanceID == nil && sourcePath.hasSuffix("/.gemini"))
     }
 
+    var isGenericOfficialCLILabel: Bool {
+        guard isOfficialAntigravityCLI else { return false }
+        return label == "Antigravity (Official CLI)"
+            || label == "Antigravity (Standalone)"
+            || label == provider.displayName
+    }
+
+    var isGenericAutoLabel: Bool {
+        if isGenericOfficialCLILabel { return true }
+        return label == provider.displayName
+            || label == "\(provider.displayName) (Default)"
+    }
+
     var isT3Antigravity: Bool {
         provider == .antigravity && (t3InstanceID != nil || id.hasPrefix("t3:antigravity:"))
     }

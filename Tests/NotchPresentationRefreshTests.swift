@@ -316,20 +316,20 @@ enum NotchPresentationRefreshContract {
         toolbar.expandedPillActivity = .music
         toolbar.rightPillActivities = [.timer]
         toolbar.refreshPresentation(animated: false)
-        suite.expect(toolbar.windowHost?.presentedQuickAccess?.buttons.map(\.side) == [.left, .bottom],
-                     "a centre and right activity leave the left shortcuts and bottom shortcut available")
+        suite.expect(toolbar.windowHost?.presentedQuickAccess?.buttons.map(\.side) == [.left, .right, .bottom],
+                     "a right activity keeps every configured shortcut visible")
         toolbar.leftPillActivities = [.agents]
         toolbar.refreshPresentation(animated: false)
-        suite.expect(toolbar.windowHost?.presentedQuickAccess?.buttons.map(\.side) == [.bottom],
-                     "a third activity on the left keeps its pill and hides only the occupied side shortcuts")
+        suite.expect(toolbar.windowHost?.presentedQuickAccess?.buttons.map(\.side) == [.left, .right, .bottom],
+                     "activities on both sides keep every configured shortcut visible")
         toolbar.rightPillActivities = []
         toolbar.refreshPresentation(animated: false)
-        suite.expect(toolbar.windowHost?.presentedQuickAccess?.buttons.map(\.side) == [.right, .bottom],
-                     "a free right side restores its own shortcuts independently of the left activity")
+        suite.expect(toolbar.windowHost?.presentedQuickAccess?.buttons.map(\.side) == [.left, .right, .bottom],
+                     "finishing a side activity does not change the configured shortcuts")
         toolbar.leftPillActivities = []
         toolbar.refreshPresentation(animated: false)
         suite.expect(toolbar.windowHost?.presentedQuickAccess?.buttons.count == 3,
-                     "finishing the side activities restores every configured shortcut")
+                     "finishing the side activities keeps every configured shortcut")
         toolbar.usesPillActivityDeck = false
         NotchQuickAccessConfiguration.enabled = false
         toolbar.geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1440, height: 900),

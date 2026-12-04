@@ -1152,6 +1152,16 @@ enum UpdateFeatureTests {
         suite.expect(feedURL.host == "raw.githubusercontent.com"
                      && feedURL.path == "/Shlok-gupta08/vorssaint-utils/updates/releases.json",
                      "routine update checks use the public static feed rather than the rate-limited GitHub API")
+        suite.expect(UpdateServiceSupport.automaticCheckInterval == 3600
+                     && UpdateServiceSupport.backgroundRetryDelays == [15, 45, 120],
+                     "automatic update checks run hourly with three silent retry backoffs")
+        suite.expect(UpdateServiceSupport.shouldRetryTransientFailure(status: 0, error: URLError(.notConnectedToInternet))
+                     && UpdateServiceSupport.shouldRetryTransientFailure(status: 503, error: nil)
+                     && UpdateServiceSupport.shouldRetryTransientFailure(status: 429, error: nil)
+                     && !UpdateServiceSupport.shouldRetryTransientFailure(status: 0, error: URLError(.cancelled))
+                     && !UpdateServiceSupport.shouldRetryTransientFailure(status: 404, error: nil)
+                     && !UpdateServiceSupport.shouldRetryTransientFailure(status: 200, error: nil),
+                     "silent background retries trigger only for offline or transient failures")
         let retryNow = Date(timeIntervalSince1970: 1_800_000_000)
         suite.expect(UpdateServiceSupport.retryDate(status: 403, retryAfter: nil,
                      rateLimitReset: "1800000300", now: retryNow) == retryNow.addingTimeInterval(305),

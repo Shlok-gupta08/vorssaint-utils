@@ -463,7 +463,8 @@ enum NotchAgentSupport {
                     for account in enabledAccounts {
                         coveredProviders.insert(account.provider)
                         let multi = (countByProvider[account.provider] ?? 0) > 1
-                        let customLabel = multi || account.label != account.provider.displayName ? account.label : nil
+                        let customLabel = (multi || account.label != account.provider.displayName)
+                            && !account.isGenericAutoLabel ? account.label : nil
                         result.append(NotchAgentTile(
                             card: .limits, provider: account.provider,
                             accountID: account.id,

@@ -862,7 +862,8 @@ enum NotchPresentationProbe {
 
         private func viewport(item: NotchActivityDeckPresentation.Item, target: NotchCompactActivity) -> NotchActivityViewport {
             var viewport = NotchActivityViewport(size: item.size, x: item.x,
-                geometry: item.activity == .music ? geometry : NotchAttachedActivityLayout.satelliteGeometry(geometry))
+                geometry: item.activity == .music ? geometry : NotchAttachedActivityLayout.satelliteGeometry(geometry),
+                showsQuickAccess: model.opened)
             if item.activity == target { viewport.motionProbe = { model.frames.append($0) } }
             return viewport
         }
@@ -898,8 +899,7 @@ enum NotchPresentationProbe {
                     model.opened = opened
                 }
                 native.present(size: CGSize(width: opened ? 1100 : 1000, height: opened ? 450 : 400),
-                    geometry: geometry, animated: true, quickAccess: opened
-                        ? (side == nil ? NotchQuickAccessConfiguration.initial.avoidingActivityPills(leftOccupied: false, rightOccupied: true) : .initial) : nil,
+                    geometry: geometry, animated: true, quickAccess: opened ? .initial : nil,
                     quickAccessFrame: opened ? CGRect(x: (side.map { ($0 == .left ? -1.0 : 1.0) * 296 } ?? 0) - 170,
                         y: 0, width: 340, height: 260) : nil, usesGlass: opened)
             }
@@ -917,12 +917,17 @@ enum NotchPresentationProbe {
                 present(opened)
                 advance(0.12)
                 if let early = model.frames.last {
-                    let progress = opened ? (early.width - 90) / 250 : (340 - early.width) / 250
-                    if progress < 0.03 || progress > 0.85 {
-                        failures.append("live activity motion stalled or rushed through its opening/closing at 120 ms")
+                    if opened {
+                        let progress = (early.width - 90) / 250
+                        if progress < 0.03 || progress > 0.85 {
+                            failures.append("live activity motion stalled or rushed through its opening at 120 ms")
+                        }
+                    } else if abs(early.width - 340) > 0.75 || abs(early.height - 260) > 0.75 {
+                        failures.append("live activity shrank before its side controls finished withdrawing")
                     }
                 }
-                advance(NotchActivityDeckPresentation.settlingDuration - 0.12 + 0.05)
+                advance(NotchActivityDeckPresentation.settlingDuration - 0.12 + 0.05
+                    + (opened ? 0 : NotchQuickAccessLayout.withdrawalDuration))
                 if opened {
                     let activityX = geometry.screen.midX + (side.map { ($0 == .left ? -1.0 : 1.0) * 296 } ?? 0)
                     if !native.quickAccessProbeInteractive || native.quickAccessProbeCenters.isEmpty
@@ -931,9 +936,9 @@ enum NotchPresentationProbe {
                     }
                     if side == nil {
                         let centres = native.quickAccessProbeCenters
-                        if centres.count != 3 || !centres.contains(where: { $0.x < activityX - 170 })
-                            || centres.contains(where: { $0.x > activityX + 170 }) {
-                            failures.append("a right activity hid the free left shortcuts or retained blocked right shortcuts")
+                        if centres.count != 5 || !centres.contains(where: { $0.x < activityX - 170 })
+                            || !centres.contains(where: { $0.x > activityX + 170 }) {
+                            failures.append("a side activity hid configured shortcuts on the expanded island")
                         }
                         if let first = centres.first, (native.quickAccessProbeOpacity(at: first) ?? 0) < 0.5 {
                             failures.append("the activity envelope clipped a visible free-side shortcut")
@@ -1588,11 +1593,9 @@ enum NotchPresentationProbe {
             if bubbles.quickAccessProbeInteractive { failures.append("departing floating controls still accepted input") }
             if bubbles.quickAccessProbeTrackingAreas != 0 { failures.append("departing controls retained hover tracking") }
             advance(0.06)
-            if !reduceMotion, geometry.floats, bubbles.visibleFrame.height >= geometry.expanded.height {
-                failures.append("a floating pill waited for its controls instead of closing alongside them")
-            }
-            if !reduceMotion, !geometry.floats, abs(bubbles.visibleFrame.width - geometry.expanded.width) > 0.5 {
-                failures.append("the notch withdrew before its floating controls could rejoin it")
+            if !reduceMotion, abs(bubbles.visibleFrame.width - geometry.expanded.width) > 0.5
+                || abs(bubbles.visibleFrame.height - geometry.expanded.height) > 0.5 {
+                failures.append("the island withdrew before its floating controls could rejoin it")
             }
             advance(0.95)
             if !matchesNativeFrame(bubbles.panel.frame, geometry.frame(for: geometry.collapsed)) {
