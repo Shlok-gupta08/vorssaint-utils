@@ -460,11 +460,7 @@ final class NotchService: ObservableObject {
     }
 
     var expandedQuickAccess: NotchQuickAccessConfiguration {
-        let configuration = configuredQuickAccess
-        guard expanded, usesPillActivityDeck, let primary = pillDeckPrimaryActivity,
-              expandedPillActivity == primary else { return configuration }
-        return configuration.avoidingActivityPills(leftOccupied: !leftPillActivities.isEmpty,
-                                                   rightOccupied: !rightPillActivities.isEmpty)
+        configuredQuickAccess
     }
 
     private var pillDeckCandidates: [NotchCompactActivity] {

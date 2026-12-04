@@ -1530,14 +1530,6 @@ struct NotchQuickAccessConfiguration: Equatable, Codable {
     var actions: [NotchQuickAction] { buttons.compactMap(\.action) }
     var hasBottom: Bool { buttons.contains { $0.side == .bottom } }
 
-    /// Activity pills occupy only their own side. Keep the person's other
-    /// shortcuts in place without changing their saved layout or IDs.
-    func avoidingActivityPills(leftOccupied: Bool, rightOccupied: Bool) -> Self {
-        Self(buttons: buttons.filter {
-            !($0.side == .left && leftOccupied) && !($0.side == .right && rightOccupied)
-        })
-    }
-
     init(buttons: [NotchQuickButton]) { self.buttons = buttons }
 
     /// Stable IDs allow the previous single-side preferences to remain live
@@ -1637,7 +1629,8 @@ enum NotchQuickAccessLayout {
     static let gap: CGFloat = 12
     static let gutter: CGFloat = 72
     static let rowSpacing: CGFloat = 54
-    static let withdrawalDuration = 0.16
+    static let revealSpring = NotchMotion.Spring(duration: 0.38 * NotchMotion.durationScale, bounce: 0.12)
+    static let withdrawalDuration = 0.16 * NotchMotion.durationScale
     static let hoverMargin: CGFloat = 16
     static let hoverExitDelay = 0.18
 
@@ -2770,10 +2763,12 @@ enum NotchMotion {
         }
     }
 
-    static let growingWidth = Spring(duration: 0.44, bounce: 0.22)
-    static let growingHeight = Spring(duration: 0.39, bounce: 0.20)
-    static let shrinkingWidth = Spring(duration: 0.34, bounce: 0)
-    static let shrinkingHeight = Spring(duration: 0.30, bounce: 0)
+    /// Keep the island and its side controls synchronized with 10% shorter travel.
+    static let durationScale: TimeInterval = 0.9
+    static let growingWidth = Spring(duration: 0.44 * durationScale, bounce: 0.22)
+    static let growingHeight = Spring(duration: 0.39 * durationScale, bounce: 0.20)
+    static let shrinkingWidth = Spring(duration: 0.34 * durationScale, bounce: 0)
+    static let shrinkingHeight = Spring(duration: 0.30 * durationScale, bounce: 0)
     /// The farthest a side may pass its target. The display always keeps at
     /// least this much free around the island and its floating controls.
     static let overshootLimit: CGFloat = 12
