@@ -118,10 +118,13 @@ final class NotchLockScreenService {
 
         wasLocked = session.locked
         if sleepingNow {
+            let enteringSleep = !wasSleepingOrDisplayOff
             wasSleepingOrDisplayOff = true
             faceUnlockPolicy.handleDisplaySleep()
             stopFaceUnlock(dismissPanel: true)
-            MainActor.assumeIsolated { NotchFaceUnlockService.shared.invalidateCameraAfterSleep() }
+            if enteringSleep {
+                MainActor.assumeIsolated { NotchFaceUnlockService.shared.invalidateCameraAfterSleep() }
+            }
         } else {
             wasSleepingOrDisplayOff = false
         }
@@ -164,6 +167,7 @@ final class NotchLockScreenService {
                 Task { @MainActor in NotchFaceUnlockService.shared.prewarmModel() }
             }
             if wakingFromSleepOrLid {
+                MainActor.assumeIsolated { NotchFaceUnlockService.shared.prepareCameraAfterWake() }
                 if faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
                     triggerFaceUnlock(reason: .wake)
                 }
@@ -327,6 +331,7 @@ final class NotchLockScreenService {
                 // tracks paused before sleep never linger on the lock screen.
                 self.syncMusicPersistenceTimer(for: NotchMusicService.shared.playback)
                 if self.wasLocked || self.isScreenSaver {
+                    MainActor.assumeIsolated { NotchFaceUnlockService.shared.prepareCameraAfterWake() }
                     self.startFaceUnlockHoverWatch()
                     if self.faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
                         self.triggerFaceUnlock(reason: .wake)
@@ -336,6 +341,7 @@ final class NotchLockScreenService {
         systemWakeObserver = wsCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self, self.space != nil, self.wasLocked || self.isScreenSaver else { return }
+                MainActor.assumeIsolated { NotchFaceUnlockService.shared.prepareCameraAfterWake() }
                 self.startFaceUnlockHoverWatch()
                 if self.faceUnlockPolicy.shouldAutoScanOnWake(isLocked: true, autoScanEnabled: NotchFaceUnlockSupport.autoScanOnWake()) {
                     self.triggerFaceUnlock(reason: .wake)
@@ -344,10 +350,13 @@ final class NotchLockScreenService {
         displaySleepObserver = wsCenter.addObserver(
             forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
+                let enteringSleep = !self.wasSleepingOrDisplayOff
                 self.wasSleepingOrDisplayOff = true
                 self.faceUnlockPolicy.handleDisplaySleep()
                 self.stopFaceUnlock(dismissPanel: true)
-                MainActor.assumeIsolated { NotchFaceUnlockService.shared.invalidateCameraAfterSleep() }
+                if enteringSleep {
+                    MainActor.assumeIsolated { NotchFaceUnlockService.shared.invalidateCameraAfterSleep() }
+                }
             }
         // A display attached or rearranged while locked moves the clock, the
         // login controls and the camera; the scene and the padlock follow.

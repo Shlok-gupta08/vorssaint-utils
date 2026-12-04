@@ -96,6 +96,10 @@ final class AgentUsageService: ObservableObject {
     private var antigravityActivity: AgentAntigravityActivity?
     private var antigravityLive: [AgentLiveSession] = []
     private var antigravityPlan: AgentPlan?
+    private var codexAccountEmail: String?
+    private var codexAuthModified: Date?
+    private var codexAccountLookupInFlight = false
+    private var codexAccountLookupAttempted = Date.distantPast
 
     private init() {}
 
@@ -186,6 +190,10 @@ final class AgentUsageService: ObservableObject {
             antigravityActivity = nil
             antigravityLive = []
             antigravityPlan = nil
+            codexAccountEmail = nil
+            codexAuthModified = nil
+            codexAccountLookupInFlight = false
+            codexAccountLookupAttempted = .distantPast
             readerCancellation = nil
             poller?.cancel()
             poller = nil
@@ -220,12 +228,23 @@ final class AgentUsageService: ObservableObject {
         }
     }
 
+    func noteCodexAccountEmail(_ email: String) {
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard running, !trimmed.isEmpty else { return }
+        queue.async { [self] in
+            guard readerSession >= 0, enabled.contains(.codex), codexAccountEmail != trimmed else { return }
+            codexAccountEmail = trimmed
+            schedulePublish()
+        }
+    }
+
     /// Opening the page shows the latest limits the Claude app saved.
     func pageDidAppear() {
         guard running else { return }
         queue.async { [self] in
             guard readerSession >= 0 else { return }
             readClaudeApp(now: Date())
+            refreshCodexAccountIfNeeded(now: Date())
             antigravityActivity?.refreshLimits()
             checkLimits()
             publish()
@@ -274,6 +293,7 @@ final class AgentUsageService: ObservableObject {
             closeEndedTurns(roots, atLaunch: true)
             // The account Claude Code uses picks the Claude app's readings.
             readClaudePlan()
+            refreshCodexAccountIfNeeded(now: now)
             readClaudeApp(now: now)
             store.reportsTransitions = true
             _ = limitNotifications.update(limits: store.limits, accounts: store.accountLimits,
@@ -539,6 +559,7 @@ final class AgentUsageService: ObservableObject {
                 readClaudePlan()
             }
             readClaudeApp(now: now)
+            refreshCodexAccountIfNeeded(now: now)
             checkLimits()
             reportRenewals(now: now)
             if now.timeIntervalSince(lastSave) >= Self.saveInterval { saveProgress() }
@@ -549,12 +570,54 @@ final class AgentUsageService: ObservableObject {
         }
     }
 
+    /// Runs on `queue`. Reads the active Codex account email via `codex app-server`
+    /// (watching only `~/.codex/auth.json`'s modification date to detect sign-in changes).
+    private func refreshCodexAccountIfNeeded(now: Date) {
+        guard readerSession >= 0, enabled.contains(.codex), !codexAccountLookupInFlight else { return }
+        let authURL = home.appending(path: ".codex/auth.json")
+        let modified = (try? authURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let authChanged = modified != codexAuthModified
+        if authChanged && codexAuthModified != nil {
+            codexAccountEmail = nil
+        }
+        guard authChanged || (codexAccountEmail == nil && now.timeIntervalSince(codexAccountLookupAttempted) >= 60) else {
+            return
+        }
+        codexAccountLookupInFlight = true
+        codexAccountLookupAttempted = now
+        codexAuthModified = modified
+        let session = readerSession
+        let home = self.home
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let apps = AgentCodexServer.appIdentifiers.flatMap {
+                NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0)
+            }
+            let email: String?
+            if let executable = AgentCodexServer.executable(apps: apps, home: home) {
+                let env = AgentCodexServer.environment(for: executable, searchPath: nil)
+                email = AgentCodexServer.readAccountEmail(executable, environment: env)
+            } else {
+                email = nil
+            }
+            self?.queue.async { [weak self] in
+                guard let self else { return }
+                self.codexAccountLookupInFlight = false
+                guard self.readerSession == session else { return }
+                if self.codexAccountEmail != email {
+                    self.codexAccountEmail = email
+                    self.schedulePublish()
+                }
+            }
+        }
+    }
+
     /// The stored state a snapshot is made from, compared across a tick.
     private struct Inputs: Equatable {
         let records: Int
         let turns: [String: AgentLiveSession]
         let limits: [AgentProvider: AgentLimits]
         let codexPlan: String?
+        let codexAccountEmail: String?
         let claudePlan: AgentPlan?
         let claudeOrganization: String?
         let claudeApp: [AgentClaudeAppUsage.Sample]
@@ -563,7 +626,8 @@ final class AgentUsageService: ObservableObject {
     /// Runs on `queue`.
     private var inputs: Inputs {
         Inputs(records: store.records.count, turns: store.turns, limits: store.limits, codexPlan: store.codexPlan,
-               claudePlan: claudePlan, claudeOrganization: claudeOrganization, claudeApp: claudeAppSamples)
+               codexAccountEmail: codexAccountEmail, claudePlan: claudePlan,
+               claudeOrganization: claudeOrganization, claudeApp: claudeAppSamples)
     }
 
     /// Runs on `queue` and hands the finished snapshot to the main thread.
@@ -576,6 +640,18 @@ final class AgentUsageService: ObservableObject {
         if let antigravityPlan { plans[.antigravity] = antigravityPlan }
         var next = store.snapshot(plans: plans, providers: enabled, now: Date())
         next.accountLimits = store.accountLimits.filter { enabled.contains($0.value.provider) }
+        if let email = codexAccountEmail {
+            if var codexLimits = next.limits[.codex],
+               codexLimits.accountLabel == nil || codexLimits.accountLabel == "Codex (Default)" {
+                codexLimits.accountLabel = email
+                next.limits[.codex] = codexLimits
+            }
+            if var defaultCodex = next.accountLimits["default:codex"],
+               defaultCodex.accountLabel == nil || defaultCodex.accountLabel == "Codex (Default)" {
+                defaultCodex.accountLabel = email
+                next.accountLimits["default:codex"] = defaultCodex
+            }
+        }
         // Transcripts remain a source of historical counters, never a live
         // signal for Antigravity. T3 multi-instance live runs for any enabled
         // provider merge cleanly alongside file-log turns.

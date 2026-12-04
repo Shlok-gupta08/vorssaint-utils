@@ -63,8 +63,6 @@ struct AIAgentsSettingsView: View {
     @State private var newPath = ""
     @State private var newT3Instance = ""
     @State private var newAccentHex = ""
-    @State private var authorizingAccountName = false
-    @State private var accountNameAuthorizationMessage: String?
 
     private var text: NotchAgentStrings { FeatureStrings.notchAgents(l10n.language) }
     private var locale: Locale { l10n.language.formattingLocale() }
@@ -222,33 +220,6 @@ struct AIAgentsSettingsView: View {
                         .frame(width: 200)
                         .onChange(of: antigravityQuotaSource) {
                             AgentUsageService.shared.pageDidAppear()
-                        }
-                    }
-                    if hasCLI && showAccountName && (AgentAntigravityQuotaSource(rawValue: antigravityQuotaSource)?.includesOfficialCLI == true) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Antigravity account name access").font(.subheadline.weight(.medium))
-                                Text("Optional Keychain access for your account label. Background checks stay silent; usage can update without it.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button(authorizingAccountName ? "Authorizing…" : "Authorize…") {
-                                authorizingAccountName = true
-                                accountNameAuthorizationMessage = nil
-                                DispatchQueue.global(qos: .userInitiated).async {
-                                    let authorized = AgentAntigravityQuota.cliIdentity(allowUI: true)?.label != nil
-                                    DispatchQueue.main.async {
-                                        authorizingAccountName = false
-                                        accountNameAuthorizationMessage = authorized
-                                            ? "Account name access authorized."
-                                            : "Access was not granted. Usage remains available."
-                                        AgentUsageService.shared.pageDidAppear()
-                                    }
-                                }
-                            }.disabled(authorizingAccountName)
-                        }
-                        if let accountNameAuthorizationMessage {
-                            Text(accountNameAuthorizationMessage).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }

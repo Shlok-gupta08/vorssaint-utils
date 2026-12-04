@@ -63,6 +63,42 @@ final class AgentAntigravityQuota {
         }
     }
 
+    /// Extracts the signed-in account email emitted by `agy`'s own run log
+    /// without touching Keychain secrets or OAuth tokens.
+    static func cliLogAccountEmail(_ data: Data) -> String? {
+        guard !data.isEmpty, data.count <= 1 << 20,
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        let markers = ["applyAuthResult: email=", "authenticated successfully as "]
+        for line in text.split(whereSeparator: \.isNewline).reversed() {
+            for marker in markers {
+                guard let range = line.range(of: marker) else { continue }
+                let tail = line[range.upperBound...]
+                let candidate = tail.prefix { !$0.isWhitespace && $0 != "," && $0 != ";" && $0 != ")" }
+                let email = String(candidate).trimmingCharacters(in: .whitespacesAndNewlines)
+                if isValidAccountEmail(email) { return email }
+            }
+        }
+        return nil
+    }
+
+    private static func isValidAccountEmail(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 320,
+              !value.contains(where: \.isWhitespace) else { return false }
+        let parts = value.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
+              parts[1].contains("."), !parts[1].hasPrefix("."), !parts[1].hasSuffix(".") else { return false }
+        return true
+    }
+
+    static func displayAccountLabel(for account: AgentAccount, resolvedEmail: String?) -> String? {
+        if let email = resolvedEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+            return email
+        }
+        if account.isGenericOfficialCLILabel { return nil }
+        let trimmed = account.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Background reads stay silent. Only the explicit Settings authorization
     /// action may opt into native Keychain UI. Tokens are never retained.
     static func cliIdentity(allowUI: Bool = false,
@@ -272,7 +308,7 @@ final class AgentAntigravityQuota {
             // request fails or an old process finishes after account switching.
             changed(AgentLimits(provider: .antigravity, windows: [], observedAt: now,
                                 source: .account, accountID: cliAccount.id,
-                                accountLabel: identity.label ?? cliAccount.label))
+                                accountLabel: Self.displayAccountLabel(for: cliAccount, resolvedEmail: identity.label)))
         }
         let sources = Self.credentialSources(home: home, defaults: defaults).filter { $0.accountID != cliAccount?.id }
         if !hydratedCache {
@@ -314,7 +350,7 @@ final class AgentAntigravityQuota {
     /// Only structured command output is accepted, never a model's response text.
     /// Emits clean `Session` (5h) and `Week` (weekly) windows with `scope: nil`,
     /// matching Codex's compact readout format.
-    static func cliLimits(_ data: Data, account: AgentAccount, observedAt: Date) -> AgentLimits? {
+    static func cliLimits(_ data: Data, account: AgentAccount, resolvedEmail: String? = nil, observedAt: Date) -> AgentLimits? {
         guard data.count <= 1 << 20,
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               root["status"] as? String == "SUCCESS",
@@ -343,7 +379,8 @@ final class AgentAntigravityQuota {
         guard !windows.isEmpty else { return nil }
         windows.sort { ($0.minutes ?? .max) < ($1.minutes ?? .max) }
         return AgentLimits(provider: .antigravity, windows: windows, observedAt: observedAt,
-                           source: .account, accountID: account.id, accountLabel: account.label)
+                           source: .account, accountID: account.id,
+                           accountLabel: Self.displayAccountLabel(for: account, resolvedEmail: resolvedEmail))
     }
 
     private func pollCLI(account: AgentAccount) {
@@ -352,16 +389,20 @@ final class AgentAntigravityQuota {
         let process = Process()
         let generation = cliGeneration
         let identity = currentCLIIdentity
-        var resolvedAccount = account
-        resolvedAccount.label = identity?.label ?? account.label
+        let logURL = FileManager.default.temporaryDirectory
+            .appending(path: "vorssaint-agy-\(UUID().uuidString).log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["usage", "--json"]
+        process.arguments = ["--log-file", logURL.path, "usage", "--json"]
         process.currentDirectoryURL = home
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return }
+        do { try process.run() } catch {
+            try? FileManager.default.removeItem(at: logURL)
+            return
+        }
         cliProcess = process
         // Both the CLI timeout and a parent watchdog bound the request. Reading
         // stdout off the service queue keeps the panel responsive and drains pipes.
@@ -370,14 +411,21 @@ final class AgentAntigravityQuota {
             process.terminate()
         }
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            defer { try? FileManager.default.removeItem(at: logURL) }
             var data = Data()
             while let chunk = try? output.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
                 if data.count + chunk.count > 1 << 20 { process.terminate(); break }
                 data.append(chunk)
             }
             process.waitUntilExit()
+            let logData: Data? = {
+                guard let handle = try? FileHandle(forReadingFrom: logURL) else { return nil }
+                defer { try? handle.close() }
+                return try? handle.read(upToCount: 1 << 20)
+            }()
+            let resolvedEmail = identity?.label ?? logData.flatMap(Self.cliLogAccountEmail)
             let result = process.terminationStatus == 0
-                ? Self.cliLimits(data, account: resolvedAccount, observedAt: Date()) : nil
+                ? Self.cliLimits(data, account: account, resolvedEmail: resolvedEmail, observedAt: Date()) : nil
             self?.queue.async { [weak self] in
                 guard let self, !self.stopped, self.cliProcess === process,
                       self.cliGeneration == generation else { return }
@@ -400,11 +448,16 @@ final class AgentAntigravityQuota {
     private func deliverCachedLimits(for targets: [(accountID: String, label: String)]) {
         guard let data = defaults.data(forKey: Self.quotaCacheDefaultsKey),
               let saved = try? JSONDecoder().decode([String: CachedAccountLimits].self, from: data) else { return }
+        let cliAccount = Self.cliAccount(home: home, defaults: defaults)
         for target in targets {
             guard let entry = saved[target.accountID] else { continue }
-            if target.accountID == Self.cliAccount(home: home, defaults: defaults)?.id {
+            var cachedLabel = entry.accountLabel ?? target.label
+            if let cliAccount, target.accountID == cliAccount.id {
                 guard let identity = currentCLIIdentity,
                       entry.identityFingerprint == identity.fingerprint else { continue }
+                let genericLabels: Set<String> = ["Antigravity (Official CLI)", "Antigravity (Standalone)", "Antigravity"]
+                let candidateEmail = entry.accountLabel.flatMap { genericLabels.contains($0) ? nil : $0 }
+                cachedLabel = Self.displayAccountLabel(for: cliAccount, resolvedEmail: identity.label ?? candidateEmail) ?? ""
             }
             let windows = entry.windows.map {
                 AgentLimitWindow(
@@ -424,7 +477,7 @@ final class AgentAntigravityQuota {
                 observedAt: entry.observedAt,
                 source: .account,
                 accountID: target.accountID,
-                accountLabel: entry.accountLabel ?? target.label
+                accountLabel: cachedLabel.isEmpty ? nil : cachedLabel
             ))
         }
     }

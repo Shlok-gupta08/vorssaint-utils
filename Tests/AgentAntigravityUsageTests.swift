@@ -79,16 +79,42 @@ enum AgentAntigravityUsageTests {
         suite.expect(identity1.fingerprint != identity2.fingerprint
                      && AgentAntigravityQuota.CLIIdentity.decode(Data("malformed".utf8)).label == nil,
                      "account changes invalidate identity and malformed credentials never fabricate a name")
+        let sampleLog = Data("""
+        W1204 20:24:54.848538 67 cache.go:269] Cache(userInfo): You are not logged into Antigravity.
+        I1204 20:24:54.927279 1 server_oauth.go:221] applyAuthResult: email=first@example.test, authMethod=consumer, quotaProject=
+        I1204 20:24:54.927386 1 server_oauth.go:226] OAuth: authenticated successfully as first@example.test
+        """.utf8)
+        suite.expect(AgentAntigravityQuota.cliLogAccountEmail(sampleLog) == "first@example.test",
+                     "agy run log parser extracts the authenticated email without touching Keychain")
+        let fallbackLog = Data("I1204 20:24:54.927386 1 server_oauth.go:226] OAuth: authenticated successfully as second@example.test\n".utf8)
+        suite.expect(AgentAntigravityQuota.cliLogAccountEmail(fallbackLog) == "second@example.test"
+                     && AgentAntigravityQuota.cliLogAccountEmail(Data("applyAuthResult: email=not-an-email, authMethod=consumer\n".utf8)) == nil,
+                     "agy run log parser supports fallback OAuth lines and rejects invalid email tokens")
         let home = FileManager.default.temporaryDirectory.appending(path: "vorssaint-agy-switch-\(UUID().uuidString)")
         let executable = home.appending(path: ".local/bin/agy")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         let payload = home.appending(path: "quota.json")
-        let script = "#!/bin/sh\n[ \"$1\" = usage ] && [ \"$2\" = --json ] || exit 2\n/bin/cat quota.json\n"
+        let emailFile = home.appending(path: "email.txt")
+        let script = """
+        #!/bin/sh
+        LOG_PATH=""
+        if [ "$1" = "--log-file" ]; then
+            LOG_PATH="$2"
+            shift 2
+        fi
+        [ "$1" = usage ] && [ "$2" = --json ] || exit 2
+        if [ -n "$LOG_PATH" ] && [ -f email.txt ]; then
+            EMAIL="$(/bin/cat email.txt)"
+            printf 'I1204 20:24:54.927279 1 server_oauth.go:221] applyAuthResult: email=%s, authMethod=consumer, quotaProject=\\n' "$EMAIL" > "$LOG_PATH"
+        fi
+        /bin/cat quota.json
+        """
         try Data(script.utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-        func writeQuota(_ remaining: Double) throws {
+        func writeQuota(_ remaining: Double, email: String) throws {
             try Data("{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":\(remaining)}]}]}}}".utf8).write(to: payload, options: .atomic)
+            try Data(email.utf8).write(to: emailFile, options: .atomic)
         }
         let name = "com.vorssaint.tests.agy-switch.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
@@ -99,42 +125,50 @@ enum AgentAntigravityUsageTests {
         AgentAccountRegistry.save([account], in: defaults)
         let queue = DispatchQueue(label: "test.agy-switch")
         let delivered = DispatchSemaphore(value: 0)
-        var identity = identity1
+        // Use metadata-only Keychain identities (label == nil) to match the real
+        // no-prompt macOS path where the active email comes from agy's run log.
+        let meta1 = AgentAntigravityQuota.CLIIdentity(fingerprint: "metadata:one", label: nil)
+        let meta2 = AgentAntigravityQuota.CLIIdentity(fingerprint: "metadata:two", label: nil)
+        var identity = meta1
         var readings: [AgentLimits] = []
         let reader = AgentAntigravityQuota(queue: queue, home: home, defaults: defaults, readCLIIdentity: { identity }) { limits in
             readings.append(limits)
             if !limits.windows.isEmpty { delivered.signal() }
         }
         defer { queue.sync { reader.stop() } }
-        try writeQuota(0.25)
+        try writeQuota(0.25, email: "first@example.test")
         let now = Date()
         queue.sync { reader.poll(now: now) }
         suite.expect(delivered.wait(timeout: .now() + 5) == .success, "initial agy quota completes")
         let old = queue.sync { readings.last }
         suite.expect(old?.accountLabel == "first@example.test" && old?.windows.first?.usedPercent == 75,
-                     "official quota carries the active login name rather than a generic profile label")
-        try writeQuota(0.90)
-        queue.sync { identity = identity2; reader.poll(now: now.addingTimeInterval(2)) }
+                     "official quota extracts the active login email from agy's run log without Keychain access")
+        try writeQuota(0.90, email: "second@example.test")
+        queue.sync { identity = meta2; reader.poll(now: now.addingTimeInterval(2)) }
         let cleared = queue.sync { readings.last(where: { $0.windows.isEmpty }) }
-        suite.expect(cleared?.windows.isEmpty == true && cleared?.accountLabel == "second@example.test",
-                     "switching accounts clears the old quota before the normal poll interval")
+        suite.expect(cleared?.windows.isEmpty == true && cleared?.accountLabel == nil,
+                     "switching accounts clears the old quota without showing a generic Official CLI placeholder")
         suite.expect(delivered.wait(timeout: .now() + 5) == .success, "new account quota refreshes immediately")
         let fresh = queue.sync { readings.last }
         suite.expect(fresh?.accountLabel == "second@example.test" && abs((fresh?.windows.first?.usedPercent ?? -1) - 10) < 0.001,
-                     "new login receives its own quota without restarting the reader")
+                     "new login receives its own quota and email without restarting the reader")
         let before = queue.sync { readings.count }
         queue.sync {
-            identity = identity1
+            identity = meta1
             reader.poll(now: Date(), force: true)
             // Change the credential while the old subprocess is still in flight,
             // without another timer tick to notify the reader.
-            identity = identity2
+            identity = meta2
         }
         suite.expect(delivered.wait(timeout: .now() + 5) == .success,
                      "an account switch during the CLI request schedules a fresh request")
         let subsequent = queue.sync { Array(readings.dropFirst(before)) }
         suite.expect(subsequent.filter { !$0.windows.isEmpty }.allSatisfy { $0.accountLabel == "second@example.test" },
                      "late results from the old login cannot be published under the new account")
+        let tiles = NotchAgentSupport.customizedTiles(cards: [.limits], providers: [.antigravity],
+                                                      accounts: [account], config: .default)
+        suite.expect(tiles.first?.accountLabel == nil,
+                     "generic Official CLI auto-discovered label never leaks onto the island card header")
     }
 
     private static func cliQuota(_ suite: TestSuite) {
@@ -152,8 +186,11 @@ enum AgentAntigravityUsageTests {
             {"id":"boolean","window":"5h","remaining_fraction":true}]}]}}}
         """#.utf8)
         let reading = AgentAntigravityQuota.cliLimits(fixture, account: account, observedAt: now)
-        suite.expect(reading?.accountID == account.id && reading?.accountLabel == "Antigravity (Official CLI)",
-                     "CLI quota is attributed to the concrete official CLI account")
+        suite.expect(reading?.accountID == account.id && reading?.accountLabel == nil,
+                     "CLI quota is attributed to the concrete official CLI account without emitting a generic placeholder label")
+        let resolvedReading = AgentAntigravityQuota.cliLimits(fixture, account: account, resolvedEmail: "active@example.test", observedAt: now)
+        suite.expect(resolvedReading?.accountID == account.id && resolvedReading?.accountLabel == "active@example.test",
+                     "CLI quota carries the resolved account email when available")
         suite.expect(reading?.windows.count == 2 && reading?.observedAt == now,
                      "CLI quota shows only Gemini five-hour and weekly buckets, excluding Claude/GPT")
         let session = reading?.windows.first

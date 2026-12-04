@@ -127,6 +127,7 @@ final class AgentCodexResetService: ObservableObject {
         self.summary = summary
         failure = nil
         attempted = summary.checkedAt
+        if let email = summary.accountEmail { AgentUsageService.shared.noteCodexAccountEmail(email) }
         if let limits = summary.limits { AgentUsageService.shared.noteLimits(limits) }
     }
 

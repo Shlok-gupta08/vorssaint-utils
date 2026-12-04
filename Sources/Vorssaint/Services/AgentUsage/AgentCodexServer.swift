@@ -19,6 +19,8 @@ struct AgentCodexResetSummary: Equatable {
     let resets: [AgentCodexReset]
     /// The limits read in the same request, newer than any log.
     let limits: AgentLimits?
+    /// Signed-in account email reported by Codex's own server, if available.
+    var accountEmail: String? = nil
     let checkedAt: Date
 
     var nextExpiry: Date? { resets.lazy.compactMap(\.expiresAt).min() }
@@ -97,13 +99,26 @@ enum AgentCodexServer {
         guard let conversation = AgentCodexConversation(executable, environment: environment,
                                                         timeout: checkTimeout) else { return .failure(.unreachable) }
         defer { conversation.end() }
+        var email: String?
         return conversation.start()
             .flatMap { _ in conversation.ask("account/read") }
             .flatMap { account -> Result<Void, Failure> in
+                email = Self.accountEmail(account)
                 if let failure = signInFailure(account) { return .failure(failure) }
                 return .success(())
             }
-            .flatMap { _ in conversation.summary() }
+            .flatMap { _ in conversation.summary(accountEmail: email) }
+    }
+
+    /// Reads only the signed-in account email from Codex's own server without
+    /// reading Codex's credentials directly.
+    static func readAccountEmail(_ executable: URL, environment: [String: String]) -> String? {
+        guard let conversation = AgentCodexConversation(executable, environment: environment,
+                                                        timeout: checkTimeout) else { return nil }
+        defer { conversation.end() }
+        guard case .success = conversation.start(),
+              case .success(let account) = conversation.ask("account/read") else { return nil }
+        return Self.accountEmail(account)
     }
 
     /// Uses one reset, the one `credit` names or else the account's next,
@@ -132,9 +147,18 @@ enum AgentCodexServer {
         (result["account"] as? [String: Any])?["type"] as? String == "chatgpt" ? nil : .needsSignIn
     }
 
+    /// Signed-in Codex account email reported by `account/read`.
+    static func accountEmail(_ result: [String: Any]) -> String? {
+        guard let raw = (result["account"] as? [String: Any])?["email"] as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 320, trimmed.contains("@"),
+              !trimmed.contains(where: \.isWhitespace) else { return nil }
+        return trimmed
+    }
+
     /// Nil for a Codex that does not report resets at all; one that reports
     /// none leaves the count at zero.
-    static func summary(_ result: [String: Any], now: Date) -> AgentCodexResetSummary? {
+    static func summary(_ result: [String: Any], now: Date, accountEmail: String? = nil) -> AgentCodexResetSummary? {
         guard result.keys.contains("rateLimitResetCredits") else { return nil }
         let credits = result["rateLimitResetCredits"] as? [String: Any]
         let listed = (credits?["credits"] as? [[String: Any]] ?? []).compactMap { credit -> AgentCodexReset? in
@@ -146,8 +170,10 @@ enum AgentCodexServer {
         }
         let resets = listed.sorted { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
         let count = max(resets.count, AgentLogParser.int(credits?["availableCount"]))
-        return AgentCodexResetSummary(available: count, resets: resets, limits: limits(result, observed: now),
-                                      checkedAt: now)
+        var parsedLimits = limits(result, observed: now)
+        if let accountEmail { parsedLimits?.accountLabel = accountEmail }
+        return AgentCodexResetSummary(available: count, resets: resets, limits: parsedLimits,
+                                      accountEmail: accountEmail, checkedAt: now)
     }
 
     /// The main allowance's windows, as a log names them.
@@ -248,9 +274,9 @@ final class AgentCodexConversation {
         return .failure(.unreachable)
     }
 
-    func summary(now: Date = Date()) -> Result<AgentCodexResetSummary, AgentCodexServer.Failure> {
+    func summary(now: Date = Date(), accountEmail: String? = nil) -> Result<AgentCodexResetSummary, AgentCodexServer.Failure> {
         ask("account/rateLimits/read").flatMap { result -> Result<AgentCodexResetSummary, AgentCodexServer.Failure> in
-            guard let summary = AgentCodexServer.summary(result, now: now) else { return .failure(.outdated) }
+            guard let summary = AgentCodexServer.summary(result, now: now, accountEmail: accountEmail) else { return .failure(.outdated) }
             return .success(summary)
         }
     }
