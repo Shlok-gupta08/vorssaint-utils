@@ -106,24 +106,40 @@ enum NotchFaceUnlockCameraGuard {
 
 /// Hysteretic tracker that activates a steady full-screen white fill light only
 /// when a scan is genuinely running in a very dark room (ignoring initial webcam
-/// ISP black warmup frames and never flickering once lit).
+/// ISP black warmup frames, auto-exposure ramp-up frames, and never flickering once lit).
 struct NotchFaceUnlockDarkRoomFillTracker: Equatable {
-    static let darkLumaThreshold: Float = 0.22
-    static let warmupDuration: TimeInterval = 0.20
-    static let requiredDarkFrames = 2
+    static let darkLumaThreshold: Float = 0.14
+    static let warmupDuration: TimeInterval = 0.35
+    static let warmupFrames = 6
+    static let exposureSettleTimeout: TimeInterval = 0.75
+    static let risingLumaThreshold: Float = 0.025
+    static let requiredDarkFrames = 4
 
     private(set) var isLit = false
     private(set) var consecutiveDarkFrames = 0
+    private(set) var framesSeen = 0
+    private var firstFrameElapsed: TimeInterval?
+    private var previousLuma: Float?
 
     mutating func reset() {
         isLit = false
         consecutiveDarkFrames = 0
+        framesSeen = 0
+        firstFrameElapsed = nil
+        previousLuma = nil
     }
 
     /// Updates state from the current frame's unboosted center luminance (`0...1`).
-    /// Returns `true` while the dark-room white screen fill should remain active.
+    /// Warmup is measured from the first real camera frame (not scan start) so cold
+    /// camera startup latency never lets dark ISP warmup frames flash the screen in
+    /// well-lit rooms. Returns `true` while the dark-room fill should stay active.
     @discardableResult
-    mutating func update(rawLuma: Float, elapsed: TimeInterval, enabled: Bool) -> Bool {
+    mutating func update(
+        rawLuma: Float,
+        elapsed: TimeInterval,
+        enabled: Bool,
+        isAdjustingExposure: Bool = false
+    ) -> Bool {
         guard enabled else {
             reset()
             return false
@@ -131,7 +147,26 @@ struct NotchFaceUnlockDarkRoomFillTracker: Equatable {
         // Once lit for this scan, stay steady until reset so the white screen's
         // own illumination never causes on/off flickering.
         if isLit { return true }
-        guard rawLuma.isFinite, elapsed >= Self.warmupDuration else { return false }
+        guard rawLuma.isFinite else { return false }
+
+        framesSeen += 1
+        if firstFrameElapsed == nil {
+            firstFrameElapsed = elapsed
+        }
+        let sinceFirstFrame = max(0, elapsed - (firstFrameElapsed ?? elapsed))
+        let lumaRising = previousLuma.map { (rawLuma - $0) > Self.risingLumaThreshold } ?? false
+        previousLuma = rawLuma
+
+        // Discard initial camera ISP ramp frames regardless of how long cold
+        // camera activation took before frame #1 arrived.
+        guard framesSeen > Self.warmupFrames, sinceFirstFrame >= Self.warmupDuration else {
+            return false
+        }
+        // If auto-exposure is still brightening the scene, wait for it to settle.
+        if lumaRising || (isAdjustingExposure && sinceFirstFrame < Self.exposureSettleTimeout) {
+            consecutiveDarkFrames = 0
+            return false
+        }
 
         if rawLuma < Self.darkLumaThreshold {
             consecutiveDarkFrames += 1
@@ -540,6 +575,7 @@ enum NotchFaceUnlockKeychain {
     private static let keychainLock = NSLock()
 
     private typealias SetUserInteractionAllowedFn = @convention(c) (DarwinBoolean) -> OSStatus
+    private typealias GetUserInteractionAllowedFn = @convention(c) (UnsafeMutablePointer<DarwinBoolean>) -> OSStatus
 
     /// Cached handle to `SecKeychainSetUserInteractionAllowed` in `Security.framework`
     /// so silent reads suppress legacy `login.keychain-db` ACL dialogs with zero
@@ -550,6 +586,28 @@ enum NotchFaceUnlockKeychain {
         guard let sym = dlsym(handle, "SecKeychainSetUserInteractionAllowed") else { return nil }
         return unsafeBitCast(sym, to: SetUserInteractionAllowedFn.self)
     }()
+
+    private static let getUserInteractionAllowedFn: GetUserInteractionAllowedFn? = {
+        let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY | RTLD_NOLOAD)
+            ?? UnsafeMutableRawPointer(bitPattern: -2)
+        guard let sym = dlsym(handle, "SecKeychainGetUserInteractionAllowed") else { return nil }
+        return unsafeBitCast(sym, to: GetUserInteractionAllowedFn.self)
+    }()
+
+    /// Serialize background legacy reads with Face Unlock's authorization flow.
+    /// LAContext alone does not suppress traditional login-keychain ACL dialogs.
+    /// Restore the previous policy even when a denied read returns early.
+    static func performRead(allowUI: Bool = false, _ read: () -> OSStatus) -> OSStatus {
+        keychainLock.lock()
+        defer { keychainLock.unlock() }
+        var previous = DarwinBoolean(true)
+        guard let get = getUserInteractionAllowedFn, let set = setUserInteractionAllowedFn,
+              get(&previous) == errSecSuccess, set(DarwinBoolean(allowUI)) == errSecSuccess else {
+            return errSecInteractionNotAllowed
+        }
+        defer { _ = set(previous) }
+        return read()
+    }
 
     private static func setLegacyKeychainUserInteractionAllowed(_ allowed: Bool) {
         _ = setUserInteractionAllowedFn?(DarwinBoolean(allowed))

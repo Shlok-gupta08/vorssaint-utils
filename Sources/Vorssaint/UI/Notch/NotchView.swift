@@ -314,12 +314,13 @@ struct NotchView: View {
                                      onReadingShapeChange: { service.refreshPresentation() })
             }
         }
-        .animation(VorssaintMotion.spring(VorssaintMotion.openSpring, reduced: reduceMotion),
+        .animation(VorssaintMotion.spring(VorssaintMotion.openSpring.speed(1 / NotchMotion.durationScale), reduced: reduceMotion),
                    value: service.expanded && activity == service.expandedPillActivity)
         .modifier(NotchActivityViewport(size: size, x: x,
             geometry: focused ? service.geometry : service.activitySatelliteGeometry, focused: focused,
             cameraLevel: focused && !service.expanded && service.notice?.isLevelFeedback == true,
-            emergesFromResting: true))
+            emergesFromResting: true,
+            showsQuickAccess: service.expanded && !service.expandedQuickAccess.buttons.isEmpty))
     }
 
     /// Reuse the camera-fitted strips, including their measured insets and
@@ -1017,6 +1018,11 @@ struct NotchActivityViewport: ViewModifier {
     let cameraLevel: Bool
     let targetX: CGFloat
     let emergesFromResting: Bool
+    let showsQuickAccess: Bool
+    private struct MotionTarget: Equatable {
+        var frame: CGRect
+        var showsQuickAccess: Bool
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var widthMotion: NotchSpringChannel
     @State private var heightMotion: NotchSpringChannel
@@ -1031,10 +1037,11 @@ struct NotchActivityViewport: ViewModifier {
 #endif
 
     init(size: CGSize, x: CGFloat = 0, geometry: NotchGeometry, focused: Bool = false, cameraLevel: Bool = false,
-         emergesFromResting: Bool = false) {
+         emergesFromResting: Bool = false, showsQuickAccess: Bool = false) {
         targetSize = size
         targetX = x
         self.emergesFromResting = emergesFromResting
+        self.showsQuickAccess = showsQuickAccess
         let shouldEmerge = emergesFromResting && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if shouldEmerge && focused {
             let resting = geometry.restingSize(showsContent: false)
@@ -1143,13 +1150,17 @@ struct NotchActivityViewport: ViewModifier {
         .onChange(of: cameraLevel) {
             if cameraLevel { retainsCameraProfile = true }
         }
-        .onChange(of: CGRect(x: targetX, y: 0, width: targetSize.width, height: targetSize.height)) {
+        .onChange(of: MotionTarget(frame: CGRect(x: targetX, y: 0, width: targetSize.width, height: targetSize.height),
+                                  showsQuickAccess: showsQuickAccess)) { previous, _ in
 #if VORSSAINT_DEVELOPMENT
             NotchHoverTrace.mark("viewport motion started")
 #endif
             let now = Date()
             let elapsed = moving ? max(0, now.timeIntervalSince(started)) : 2
             let current = pose(at: now)
+            let withdrawal = !reduceMotion && previous.showsQuickAccess && !showsQuickAccess
+                && previous.frame != CGRect(x: targetX, y: 0, width: targetSize.width, height: targetSize.height)
+                ? NotchQuickAccessLayout.withdrawalDuration : 0
             let widthSpring = NotchMotion.spring(from: current.size.width, to: targetSize.width, width: true)
             widthMotion.retarget(targetSize.width, at: elapsed, spring: widthSpring)
             heightMotion.retarget(targetSize.height, at: elapsed,
@@ -1157,15 +1168,17 @@ struct NotchActivityViewport: ViewModifier {
             // Shared width/position spring preserves a side pill's inner edge.
             positionMotion.retarget(targetX, at: elapsed, spring: current.size.width != targetSize.width
                 ? widthSpring : NotchMotion.spring(from: abs(current.x), to: abs(targetX), width: true))
-            started = now
+            // Hold the painted viewport while its controls slide back into it.
+            // A reversal retargets the same spring channels and cancels this hold.
+            started = now.addingTimeInterval(withdrawal)
             moving = !reduceMotion
             if reduceMotion {
                 widthMotion = NotchSpringChannel(targetSize.width)
                 heightMotion = NotchSpringChannel(targetSize.height)
                 positionMotion = NotchSpringChannel(targetX)
             }
-            let token = now
-            let settling = max(widthMotion.settlingTime, heightMotion.settlingTime, positionMotion.settlingTime) + 0.03
+            let token = started
+            let settling = withdrawal + max(widthMotion.settlingTime, heightMotion.settlingTime, positionMotion.settlingTime) + 0.03
             DispatchQueue.main.asyncAfter(deadline: .now() + settling) {
                 guard started == token else { return }
                 moving = false

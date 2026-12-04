@@ -226,17 +226,32 @@ final class NotchFaceUnlockService: ObservableObject {
         enrollmentProgress = 0
     }
 
-    /// Pre-loads and runs 1 warm-up pass on `SFace.mlmodelc` when the Mac locks
-    /// so wake/hover inference executes in ~3ms on Apple Neural Engine.
+    /// Pre-loads and runs 1 warm-up pass on `SFace.mlmodelc` when the Mac locks,
+    /// and pre-binds the physical camera graph (without starting capture / LED)
+    /// so wake/hover unlocks activate immediately even after a long idle period.
     func prewarmModel() {
         guard NotchFaceUnlockSupport.isEnabled(), isEnrolled else { return }
         pipeline.prewarmModel()
+        if cameraPermission == .authorized {
+            pipeline.prepareCaptureSession()
+        }
+    }
+
+    /// Re-binds the hardware camera graph after display/system wake without
+    /// activating the camera sensor or LED, avoiding cold CMIO startup delay.
+    func prepareCameraAfterWake() {
+        guard NotchFaceUnlockSupport.isEnabled(), isEnrolled, cameraPermission == .authorized else { return }
+        pipeline.prepareCaptureSession()
     }
 
     /// Begins a Face ID scan over the lock screen or a visible screen saver.
     @discardableResult
     func startUnlockScan() -> Bool {
-        reloadStatus()
+        cameraPermission = AVCaptureDevice.authorizationStatus(for: .video)
+        accessibilityGranted = AXIsProcessTrusted()
+        if !isReadyToUnlock {
+            reloadStatus()
+        }
         guard isReadyToUnlock,
               let surface = NotchService.shared.faceUnlockSurface,
               Self.isScreenLocked() || surface == .screenSaver else { return false }
@@ -620,6 +635,8 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
     private let videoOutput = AVCaptureVideoDataOutput()
 
     private var captureConfigured = false
+    private let deviceLock = NSLock()
+    private var activeCaptureDevice: AVCaptureDevice?
     private var runtimeErrorObserver: NSObjectProtocol?
     private var captureWatchdogWork: DispatchWorkItem?
     private var framesReceivedInSession = 0
@@ -749,6 +766,15 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
         }
     }
 
+    /// Pre-binds the capture session graph without calling `startRunning()`,
+    /// keeping the camera LED completely off while avoiding cold CMIO setup delay.
+    func prepareCaptureSession() {
+        cameraQueue.async { [weak self] in
+            guard let self, !self.captureConfigured else { return }
+            self.configureCaptureSession()
+        }
+    }
+
     func startCapture() {
         cameraQueue.async { [weak self] in
             guard let self else { return }
@@ -763,7 +789,7 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
                 self.captureSession.startRunning()
             }
             // Watchdog: if macOS woke from sleep with a stale camera handle and
-            // delivered 0 frames after 0.85s, rebuild the capture session once.
+            // delivered 0 frames after 0.60s, rebuild the capture session once.
             let watchdog = DispatchWorkItem { [weak self] in
                 guard let self, self.captureSession.isRunning, self.framesReceivedInSession == 0 else { return }
                 self.captureSession.stopRunning()
@@ -774,7 +800,7 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
                 }
             }
             self.captureWatchdogWork = watchdog
-            self.cameraQueue.asyncAfter(deadline: .now() + 0.85, execute: watchdog)
+            self.cameraQueue.asyncAfter(deadline: .now() + 0.60, execute: watchdog)
         }
     }
 
@@ -794,6 +820,7 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
         for input in captureSession.inputs { captureSession.removeInput(input) }
         for output in captureSession.outputs { captureSession.removeOutput(output) }
         captureSession.commitConfiguration()
+        deviceLock.withLock { activeCaptureDevice = nil }
         captureConfigured = false
     }
 
@@ -860,6 +887,7 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
             captureSession.addOutput(videoOutput)
         }
         captureSession.commitConfiguration()
+        deviceLock.withLock { activeCaptureDevice = device }
         captureConfigured = true
     }
 
@@ -1117,11 +1145,13 @@ private final class FaceUnlockVisionPipeline: NSObject, AVCaptureVideoDataOutput
         let rawLuma = Self.estimateCenterLuma(pixelBuffer)
         if activeMode == .unlock || activeMode == .test {
             lastRawLuma = rawLuma
+            let adjustingExposure = deviceLock.withLock { activeCaptureDevice?.isAdjustingExposure ?? false }
             let wasLit = darkRoomTracker.isLit
             let nowLit = darkRoomTracker.update(
                 rawLuma: rawLuma,
                 elapsed: Date().timeIntervalSince(scanStartedAt),
-                enabled: darkRoomFillEnabled
+                enabled: darkRoomFillEnabled,
+                isAdjustingExposure: adjustingExposure
             )
             if nowLit && !wasLit {
                 onFillLightChanged?(true)

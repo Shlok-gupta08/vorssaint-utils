@@ -7,8 +7,21 @@ import Foundation
 /// Pure helpers for checking and comparing application versions according to
 /// Semantic Versioning 2.0.0, handling stable and pre-release (beta, rc, alpha) channels.
 enum UpdateServiceSupport {
+    /// Automatic background check cadence (1 hour).
+    static let automaticCheckInterval: TimeInterval = 60 * 60
+    /// Silent backoff delays (seconds) before quietly giving up on a failed background check.
+    static let backgroundRetryDelays: [TimeInterval] = [15, 45, 120]
+
     static func feedURL(repository: String) -> URL {
         URL(string: "https://raw.githubusercontent.com/\(repository)/updates/releases.json")!
+    }
+
+    static func shouldRetryTransientFailure(status: Int, error: Error?) -> Bool {
+        if let urlError = error as? URLError {
+            return urlError.code != .cancelled
+        }
+        if error != nil { return true }
+        return status == 0 || status == 408 || status == 429 || (500...599).contains(status)
     }
 
     static func retryDate(status: Int, retryAfter: String?, rateLimitReset: String?, now: Date) -> Date? {

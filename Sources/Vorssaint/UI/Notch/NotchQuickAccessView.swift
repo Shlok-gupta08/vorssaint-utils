@@ -41,8 +41,10 @@ final class NotchQuickAccessMotion: ObservableObject {
         generation += 1
         let token = generation
         interactive = false
+        let reveal = NotchQuickAccessLayout.revealSpring
         let animation: Animation? = animated
-            ? (visible ? VorssaintMotion.openSpring.delay(delay) : VorssaintMotion.closeSpring)
+            ? (visible ? .spring(duration: reveal.duration, bounce: reveal.bounce).delay(delay)
+                       : .easeIn(duration: NotchQuickAccessLayout.withdrawalDuration))
             : nil
         withAnimation(animation, completionCriteria: .logicallyComplete) {
             progress = visible ? 1 : 0

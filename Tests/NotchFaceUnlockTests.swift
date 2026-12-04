@@ -242,27 +242,44 @@ enum NotchFaceUnlockTests {
                         modelID: "FaceTime HD Camera (Built-in)", localizedName: "FaceTime HD Camera", manufacturer: "Apple Inc."),
                      "hardware camera guard rejects virtual webcams and allows physical Apple cameras")
 
-        // Dark-room white fill light tracker: ignores startup black warmup frames,
-        // stays off in lit rooms or when disabled, activates after 2 dark frames,
-        // and stays steadily lit even after its own illumination raises room luma.
+        // Dark-room white fill light tracker: measures warmup from first camera frame
+        // (even after a slow cold camera start), ignores rising auto-exposure frames in
+        // bright rooms, stays off when disabled, activates only after settled dark frames
+        // in a pitch-dark room, and stays steadily lit once on.
         var fill = NotchFaceUnlockDarkRoomFillTracker()
-        suite.expect(!fill.update(rawLuma: 0.0, elapsed: 0.05, enabled: true)
-                     && !fill.update(rawLuma: 0.0, elapsed: 0.12, enabled: true),
-                     "dark-room fill light ignores initial camera ISP warmup frames")
-        suite.expect(!fill.update(rawLuma: 0.45, elapsed: 0.25, enabled: true)
-                     && !fill.update(rawLuma: 0.52, elapsed: 0.30, enabled: true),
-                     "dark-room fill light stays off in normal/well-lit rooms")
-        suite.expect(!fill.update(rawLuma: 0.10, elapsed: 0.25, enabled: false)
-                     && !fill.update(rawLuma: 0.08, elapsed: 0.30, enabled: false),
-                     "dark-room fill light never activates when user toggle is off")
-        suite.expect(!fill.update(rawLuma: 0.12, elapsed: 0.25, enabled: true)
-                     && fill.update(rawLuma: 0.11, elapsed: 0.30, enabled: true)
+        // Cold camera delivers its first dark ISP frames 0.70s after scan start,
+        // then ramps up quickly in a bright room: must NEVER flash!
+        let brightRamp: [(Float, TimeInterval, Bool)] = [
+            (0.01, 0.70, true), (0.04, 0.74, true), (0.10, 0.78, true),
+            (0.18, 0.82, true), (0.32, 0.86, true), (0.48, 0.90, false),
+            (0.54, 1.10, false), (0.55, 1.15, false),
+        ]
+        suite.expect(brightRamp.allSatisfy { !fill.update(rawLuma: $0.0, elapsed: $0.1, enabled: true, isAdjustingExposure: $0.2) }
+                     && !fill.isLit,
+                     "dark-room fill light never flashes during cold camera auto-exposure ramp in a bright room")
+        fill.reset()
+        // Disabled toggle never lights even in pitch black.
+        for i in 0..<12 {
+            suite.expect(!fill.update(rawLuma: 0.05, elapsed: 0.50 + Double(i) * 0.08, enabled: false),
+                         "dark-room fill light never activates when user toggle is off")
+        }
+        // Pitch-dark room after cold camera start: skips first 6 frames / 0.35s, then
+        // activates steadily after 4 settled dark frames and stays lit once bright.
+        fill.reset()
+        for i in 0..<6 {
+            suite.expect(!fill.update(rawLuma: 0.06, elapsed: 0.50 + Double(i) * 0.06, enabled: true, isAdjustingExposure: false),
+                         "dark-room fill light skips initial camera ISP warmup frames")
+        }
+        suite.expect(!fill.update(rawLuma: 0.06, elapsed: 0.90, enabled: true, isAdjustingExposure: false)
+                     && !fill.update(rawLuma: 0.06, elapsed: 0.95, enabled: true, isAdjustingExposure: false)
+                     && !fill.update(rawLuma: 0.06, elapsed: 1.00, enabled: true, isAdjustingExposure: false)
+                     && fill.update(rawLuma: 0.06, elapsed: 1.05, enabled: true, isAdjustingExposure: false)
                      && fill.isLit,
-                     "dark-room fill light activates after consecutive dark frames post-warmup")
-        suite.expect(fill.update(rawLuma: 0.65, elapsed: 0.40, enabled: true) && fill.isLit,
+                     "dark-room fill light activates after settled consecutive dark frames post-warmup")
+        suite.expect(fill.update(rawLuma: 0.65, elapsed: 1.15, enabled: true) && fill.isLit,
                      "dark-room fill light stays steady without flickering once its own light brightens the frame")
         fill.reset()
-        suite.expect(!fill.isLit && fill.consecutiveDarkFrames == 0,
+        suite.expect(!fill.isLit && fill.consecutiveDarkFrames == 0 && fill.framesSeen == 0,
                      "resetting dark-room fill tracker turns the light off cleanly")
 
         // Strict full eye-blink tracker (open -> both eyes closed -> both eyes reopened):

@@ -111,6 +111,10 @@ if (( DEV || INSTALL )) && [[ -z "$(developer_id_identity)" ]] \
     && ! legacy_identity_installed; then
     echo "▸ No signing identity installed; creating the stable local one…"
     if ! ./Tools/setup-signing.sh; then
+        if (( INSTALL )); then
+            echo "Cannot install without the stable signing identity; keeping the current app and its grants." >&2
+            exit 1
+        fi
         echo "  ⚠ Tools/setup-signing.sh failed; signing ad-hoc instead." >&2
         echo "    Accessibility and Screen Recording grants will not survive rebuilds:" >&2
         echo "    System Settings will show them as granted while the app is not trusted." >&2

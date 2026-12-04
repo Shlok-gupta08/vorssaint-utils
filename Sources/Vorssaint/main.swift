@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Vorssaint
 
 import AppKit
+#if VORSSAINT_DEVELOPMENT
+import Security
+#endif
 
 SuperKeyMappingGuard.runIfRequestedAndExit()
 Defaults.register()
@@ -9,6 +12,15 @@ MouseAccelerationGuard.runIfRequestedAndExit()
 MouseAccelerationService.recoverPendingAtLaunch()
 
 #if VORSSAINT_DEVELOPMENT
+if CommandLine.arguments.contains("--antigravity-keychain-check") {
+    var status = errSecSuccess
+    let identity = AgentAntigravityQuota.cliIdentity { query, result in
+        status = SecItemCopyMatching(query, result)
+        return status
+    }
+    print("AGY KEYCHAIN CHECK status=\(status) accountLabelAvailable=\(identity?.label != nil)")
+    exit(status == errSecSuccess || status == errSecItemNotFound ? 0 : 1)
+}
 if CommandLine.arguments.contains("--notch-settings-test") {
     NotchSettingsProbe.runAndExit()
 }

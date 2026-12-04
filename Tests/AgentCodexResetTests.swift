@@ -85,6 +85,14 @@ enum AgentCodexResetTests {
                         && AgentCodexServer.signInFailure(json(#"{"account":{"type":"amazonBedrock"}}"#)) == .needsSignIn
                         && AgentCodexServer.signInFailure(json(#"{"account":null,"requiresOpenaiAuth":true}"#)) == .needsSignIn,
                      "only a plan's sign-in has resets")
+        suite.expect(AgentCodexServer.accountEmail(json(#"{"account":{"type":"chatgpt","email":"codex@example.test"}}"#)) == "codex@example.test"
+                        && AgentCodexServer.accountEmail(json(#"{"account":{"type":"chatgpt","email":"invalid"}}"#)) == nil
+                        && AgentCodexServer.accountEmail(json(#"{"account":null}"#)) == nil,
+                     "Codex account/read extracts the signed-in email and rejects malformed values")
+        let defaultCodex = AgentAccount(id: "default:codex", provider: .codex, label: "Codex (Default)", sourcePath: "~/.codex")
+        suite.expect(NotchAgentSupport.customizedTiles(cards: [.limits], providers: [.codex],
+                                                       accounts: [defaultCodex], config: .default).first?.accountLabel == nil,
+                     "generic Codex (Default) placeholder label never leaks onto the island card header")
 
         let store = AgentUsageStore()
         store.updateLimits(AgentLimits(provider: .codex, windows: [], observedAt: now, source: .account))

@@ -342,10 +342,12 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             }
             CATransaction.commit()
             guard generation == animationGeneration else { return }
-            quickAccessContainer?.motion.setVisible(quickAccessConfiguration != nil, animated: canAnimate)
+            quickAccessContainer?.motion.setVisible(quickAccessConfiguration != nil, animated: canAnimate,
+                                                    delay: NotchMotion.arrivalTime(from: previousSize, to: size))
             isAnimating = true
             CATransaction.flush()
-            let settling = max(NotchMotion.settlingTime(from: previousSize, to: size), 0.42) + 0.08
+            let withdrawal = withdrawing ? NotchQuickAccessLayout.withdrawalDuration : 0
+            let settling = withdrawal + max(NotchMotion.settlingTime(from: previousSize, to: size), 0.42) + 0.08
             DispatchQueue.main.asyncAfter(deadline: .now() + settling) { [weak self] in
                 guard let self, self.animationGeneration == generation, self.isAnimating else { return }
                 self.settle()
@@ -438,12 +440,12 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         animation.duration = motion.duration
         // Anchor beginTime AFTER synchronous SwiftUI layoutSubtreeIfNeeded() so
         // first-frame view construction never eats the opening frames of the
-        // spring. Use a tiny 4ms lead only when growing a backing store; shrink
-        // starts immediately with zero dead-frame pause.
+        // spring. Controls rejoin the expanded surface before it contracts,
+        // using the same short withdrawal on attached and floating islands.
         let now = CACurrentMediaTime()
         let growing = size.width > start.width + 1 || size.height > start.height + 1 || revealing
         let mediaBegin: CFTimeInterval
-        if withdrawing && !geometry.floats {
+        if withdrawing {
             mediaBegin = now + NotchQuickAccessLayout.withdrawalDuration
         } else if growing {
             mediaBegin = now + 0.004
@@ -1754,7 +1756,8 @@ private final class NotchCanvas: NSView {
             let start: Float = kind == .dismiss || currentOpacity == 1 ? 0 : currentOpacity
             // Smooth, unhurried arrival matching the silhouette's spring travel.
             let keyTimes: [NSNumber] = kind == .dismiss ? [0, 0.42, 1] : shapeSnaps ? [0, 0.22, 1] : [0, 0.20, 1]
-            let duration: CFTimeInterval = kind == .dismiss ? 0.34 : shapeSnaps ? 0.20 : 0.42
+            let duration: CFTimeInterval = kind == .dismiss ? 0.34 * NotchMotion.durationScale
+                : shapeSnaps ? 0.20 : 0.42 * NotchMotion.durationScale
             animation.values = [start, start, 1]
             animation.keyTimes = keyTimes
             animation.duration = duration
@@ -1776,7 +1779,9 @@ private final class NotchCanvas: NSView {
                 animation.keyTimes = [0, 1]
                 animation.duration = 0.19
                 contentDepartureEndsAt = CACurrentMediaTime() + animation.duration
-                animation.timingFunctions = [CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)]
+                // Let the shape start closing around the outgoing row before
+                // it fades; an ease-out erased it in the first few frames.
+                animation.timingFunctions = [CAMediaTimingFunction(name: .easeIn)]
                 animation.fillMode = .forwards
                 animation.isRemovedOnCompletion = false
                 animation.setValue(true, forKey: Self.departureKey)

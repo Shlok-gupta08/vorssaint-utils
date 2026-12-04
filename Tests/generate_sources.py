@@ -492,10 +492,6 @@ def main():
           + declaration("Sources/Vorssaint/UI/Notch/NotchView.swift", "private final class NotchActivityObservation:")
               .replace("private final class NotchActivityObservation", "final class Observation", 1)
           + "}\n")
-    write("NotchQuickAccessOccupancy.swift", "extension NotchPresentationRefreshContract.NotchQuickAccessConfiguration {\n"
-          + declaration("Sources/Vorssaint/Services/Notch/NotchSupport.swift", "    func avoidingActivityPills(",
-                        scope="struct NotchQuickAccessConfiguration:")
-          + "}\n")
     write("NotchNotificationSizing.swift", "import AppKit\nextension NotchNotificationTests {\nfinal class SizingService: SizingState {\n"
           + "".join(declaration(notch, prefix) for prefix in ["    func pillSize(", "    private func unemphasizedPillSize(",
               "    private func capsuleNoticeSize(", "    func capsuleNoticeSurface("])

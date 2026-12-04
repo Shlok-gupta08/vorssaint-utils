@@ -41,6 +41,10 @@ final class UpdateService: ObservableObject {
     private var feedETag: String?
     private var cachedFeed: Data?
     private var retryAfter: Date?
+    private var checkInFlight = false
+    private var activeCheckManual = false
+    private var lastBackgroundAttempt: Date?
+    private var backgroundRetryWork: DispatchWorkItem?
 
     private init() {}
 
@@ -66,7 +70,7 @@ final class UpdateService: ObservableObject {
 
     // MARK: - Scheduling
 
-    /// Checks shortly after launch and every five minutes, if enabled.
+    /// Checks shortly after launch and every hour, if enabled.
     func startAutomaticChecks() {
         consumeInstallResult()
         if AppInfo.isBeta && UserDefaults.standard.object(forKey: DefaultsKey.includeBetaUpdates) == nil {
@@ -90,12 +94,13 @@ final class UpdateService: ObservableObject {
     private func configureAutomaticChecks() {
         refreshTimer?.invalidate()
         refreshTimer = nil
+        backgroundRetryWork?.cancel()
+        backgroundRetryWork = nil
         guard autoCheckEnabled else { return }
-        // Opening Settings or activating the app also checks once a minute.
-        let timer = Timer(timeInterval: 5 * 60, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: UpdateServiceSupport.automaticCheckInterval, repeats: true) { [weak self] _ in
             self?.check(manual: false)
         }
-        timer.tolerance = 30
+        timer.tolerance = 5 * 60
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
     }
@@ -103,20 +108,40 @@ final class UpdateService: ObservableObject {
     // MARK: - Check
 
     func check(manual: Bool) {
+        performCheck(manual: manual, retryAttempt: 0)
+    }
+
+    private func performCheck(manual: Bool, retryAttempt: Int) {
         if AppInfo.isDeveloperBuild && UserDefaults.standard.bool(forKey: DefaultsKey.simulateUpdate) {
             state = .available(version: "9.9.9")
             availableNotes = ReleaseNotes.rawNotes(for: AppInfo.version)
             lastChecked = Date()
             return
         }
-        if case .checking = state { return }
         if case .downloading = state { return }
         if case .installing = state { return }
+        if manual {
+            backgroundRetryWork?.cancel()
+            backgroundRetryWork = nil
+        }
+        if checkInFlight || state == .checking {
+            if manual && !activeCheckManual {
+                activeCheckManual = true
+                state = .checking
+            }
+            return
+        }
         if let retryAfter, retryAfter > Date() {
             if manual { state = .failed("Update checks temporarily paused. Retry after \(retryAfter.formatted(date: .omitted, time: .shortened)).") }
             return
         }
-        state = .checking
+        checkInFlight = true
+        activeCheckManual = manual
+        if manual {
+            state = .checking
+        } else {
+            lastBackgroundAttempt = Date()
+        }
 
         // The release workflow publishes this public, repository-owned feed.
         // Clients never need GitHub credentials or the REST API's shared-IP quota.
@@ -129,18 +154,28 @@ final class UpdateService: ObservableObject {
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
             DispatchQueue.main.async {
-                self.lastChecked = Date()
+                let wasManual = self.activeCheckManual
+                self.checkInFlight = false
+                self.activeCheckManual = false
+                let now = Date()
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 let http = response as? HTTPURLResponse
                 self.retryAfter = UpdateServiceSupport.retryDate(status: status,
                     retryAfter: http?.value(forHTTPHeaderField: "Retry-After"),
-                    rateLimitReset: http?.value(forHTTPHeaderField: "X-RateLimit-Reset"), now: Date())
+                    rateLimitReset: http?.value(forHTTPHeaderField: "X-RateLimit-Reset"), now: now)
                 let data = status == 304 ? self.cachedFeed : data
                 guard let data, data.count <= 1 << 20, error == nil, status == 200 || status == 304 else {
-                    self.availableNotes = nil
-                    self.state = .failed(error?.localizedDescription ?? (self.retryAfter != nil
-                        ? "Update feed temporarily unavailable (HTTP \(status)). Automatic checks will retry later."
-                        : "Update feed HTTP \(status)"))
+                    if wasManual {
+                        self.lastChecked = now
+                        self.availableNotes = nil
+                        self.state = .failed(error?.localizedDescription ?? (self.retryAfter != nil
+                            ? "Update feed temporarily unavailable (HTTP \(status)). Automatic checks will retry later."
+                            : "Update feed HTTP \(status)"))
+                    } else {
+                        // Background checks never interrupt the user with offline/network errors:
+                        // retry a few times silently, then quietly ignore until the next hourly check.
+                        self.scheduleSilentBackgroundRetryIfNeeded(status: status, error: error, retryAttempt: retryAttempt)
+                    }
                     return
                 }
 
@@ -150,9 +185,16 @@ final class UpdateService: ObservableObject {
                 } else if let single = try? JSONDecoder().decode(GitHubRelease.self, from: data) {
                     releases = [single]
                 } else {
-                    self.state = .failed("Invalid update feed")
+                    if wasManual {
+                        self.lastChecked = now
+                        self.state = .failed("Invalid update feed")
+                    }
                     return
                 }
+                self.lastChecked = now
+                self.lastBackgroundAttempt = now
+                self.backgroundRetryWork?.cancel()
+                self.backgroundRetryWork = nil
                 if status == 200 {
                     self.cachedFeed = data
                     self.feedETag = http?.value(forHTTPHeaderField: "ETag")
@@ -197,7 +239,7 @@ final class UpdateService: ObservableObject {
                         self.downloadUpdate(installWhenReady: false)
                     }
                     // Notify once per distinct release, not on every hourly re-check.
-                    if !manual, versionClean != self.notifiedVersion {
+                    if !wasManual, versionClean != self.notifiedVersion {
                         self.notifiedVersion = versionClean
                         let s = L10n.shared.s
                         Notifier.post(title: s.updateNotifyTitle,
@@ -217,16 +259,37 @@ final class UpdateService: ObservableObject {
         }.resume()
     }
 
-    /// Re-checks only if the last check is stale — called when the app reactivates
-    /// or the panel opens, so a new release surfaces promptly without hammering the
-    /// API while still picking up a newly published push build promptly.
-    func checkIfStale(maxAge: TimeInterval = 60) {
-        guard autoCheckEnabled else { return }
+    private func scheduleSilentBackgroundRetryIfNeeded(status: Int, error: Error?, retryAttempt: Int) {
+        backgroundRetryWork?.cancel()
+        backgroundRetryWork = nil
+        guard autoCheckEnabled,
+              retryAfter == nil,
+              UpdateServiceSupport.shouldRetryTransientFailure(status: status, error: error),
+              retryAttempt < UpdateServiceSupport.backgroundRetryDelays.count else {
+            return
+        }
+        let delay = UpdateServiceSupport.backgroundRetryDelays[retryAttempt]
+        let nextAttempt = retryAttempt + 1
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.backgroundRetryWork = nil
+            guard self.autoCheckEnabled else { return }
+            self.performCheck(manual: false, retryAttempt: nextAttempt)
+        }
+        backgroundRetryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Re-checks only if the last check (or recent background attempt) is older than `maxAge` (1 hour).
+    func checkIfStale(maxAge: TimeInterval = UpdateServiceSupport.automaticCheckInterval) {
+        guard autoCheckEnabled, !checkInFlight, backgroundRetryWork == nil else { return }
         switch state {
         case .checking, .downloading, .installing: return
         default: break
         }
-        if let last = lastChecked, Date().timeIntervalSince(last) < maxAge { return }
+        let now = Date()
+        if let last = lastChecked, now.timeIntervalSince(last) < maxAge { return }
+        if let lastAttempt = lastBackgroundAttempt, now.timeIntervalSince(lastAttempt) < maxAge { return }
         check(manual: false)
     }
 
