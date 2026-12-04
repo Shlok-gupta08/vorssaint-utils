@@ -2,9 +2,6 @@ name: Build & Release DMG
 
 on:
   push:
-    branches:
-      - dev/combined-features
-      - main
     tags:
       - "v[0-9]*"
   workflow_dispatch:

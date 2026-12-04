@@ -1,6 +1,6 @@
 # Personal app updates
 
-This fork checks `Shlok-gupta08/vorssaint-utils` for app updates. It checks on
+This app checks `Shlok-gupta08/vorssaint-utils` for app updates. It checks on
 launch, every five minutes, and when Settings opens if the last check is over
 a minute old. Automatic checks also download an available update. The bottom
 of the Settings sidebar shows download progress and **Install & Relaunch**.
@@ -12,13 +12,17 @@ They do not call the GitHub Releases API, so shared-IP API rate limits cannot
 block routine checks and no GitHub token is needed in the app. ETags avoid
 downloading unchanged feeds. Temporary 403/429 responses respect retry times.
 
-After this workflow is pushed, enable GitHub Actions for the fork if GitHub
-has disabled them. `.github/workflows/personal-updates.yml` runs on pushes to
-`main` and `dev/combined-features`, or manually from Actions. It runs the test
+`.github/workflows/personal-updates.yml` is the single automatic pipeline for
+pushes to `main`, and can also run manually from Actions. It runs the test
 suite, builds separate Release and Developer apps, and publishes both DMGs
 together. Source-only pushes cannot be installed until the workflow finishes
 publishing its release. Until the first successful publication, there is no
 downloadable update for the app to offer.
+
+`main` is the publishing branch. Other source branches are saved work and do
+not start push builds. The separate compatibility CI runs for pull requests
+or manually; Build & Release DMG runs only for version tags or manually.
+This avoids rebuilding the same source through three workflows on two branches.
 
 After publishing both assets, the workflow runs `Tools/publish-update-feed.py`.
 This reads GitHub's release metadata using the workflow token and updates only
@@ -41,4 +45,4 @@ snapshot is saved before the installer starts.
 CI builds do not use upstream's Apple signing identity. Without a consistent
 signing certificate, macOS privacy permissions can require granting again
 after a CI update even though settings are retained. To preserve those grants
-across machines, configure a stable signing identity for the fork's workflow.
+across machines, configure a stable signing identity for this repository's workflow.

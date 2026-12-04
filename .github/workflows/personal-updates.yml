@@ -2,7 +2,7 @@ name: Personal app updates
 
 on:
   push:
-    branches: [main, dev/combined-features]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
