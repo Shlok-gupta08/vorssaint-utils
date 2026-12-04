@@ -44,6 +44,12 @@ if identity_can_sign; then
     exit 0
 fi
 
+if [[ -e "$KC" ]]; then
+    echo "✗ The existing signing keychain cannot sign. Keeping it intact so its identity and app permissions are not lost." >&2
+    echo "  Unlock or repair $KC before installing another build." >&2
+    exit 1
+fi
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

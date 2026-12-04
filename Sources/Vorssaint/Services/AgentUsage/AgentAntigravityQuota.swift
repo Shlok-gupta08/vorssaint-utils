@@ -64,14 +64,19 @@ final class AgentAntigravityQuota {
     }
 
     /// Read the same credential slot as agy, without prompting or retaining tokens.
-    static func cliIdentity() -> CLIIdentity? {
+    static func cliIdentity(copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching) -> CLIIdentity? {
         let context = LAContext()
         context.interactionNotAllowed = true
         let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword,
             kSecAttrService: "gemini", kSecAttrAccount: "antigravity",
-            kSecReturnData: true, kSecUseAuthenticationContext: context]
+            kSecReturnData: true, kSecUseAuthenticationContext: context,
+            // The agy credential lives in the legacy login keychain. Keep its
+            // UI policy explicit as well as the LocalAuthentication context.
+            kSecUseAuthenticationUI: kSecUseAuthenticationUIFail]
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = NotchFaceUnlockKeychain.performSilentRead {
+            copyMatching(query as CFDictionary, &result)
+        }
         if status == errSecItemNotFound { return CLIIdentity(fingerprint: "signed-out", label: nil) }
         guard status == errSecSuccess, let data = result as? Data else { return nil }
         return CLIIdentity.decode(data)

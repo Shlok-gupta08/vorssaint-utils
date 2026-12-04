@@ -68,3 +68,13 @@ CI builds do not use upstream's Apple signing identity. Without a consistent
 signing certificate, macOS privacy permissions can require granting again
 after a CI update even though settings are retained. To preserve those grants
 across machines, configure a stable signing identity for this repository's workflow.
+
+For public distribution, use a dedicated Apple Developer ID Application
+certificate, notarize and staple releases, and keep that private key in a
+protected release environment available only to approved `main` builds.
+Development and pull-request jobs must not receive the production key. Keep
+the local development key on the development Mac. Use signed update metadata
+and verify the expected publisher before installation; a hash obtained from
+the same release feed is an integrity check, not an independent publisher signature.
+Public release signing and notarization require the maintainer's Apple
+Developer credentials; they are not configured by the branch setup alone.

@@ -3,6 +3,8 @@
 
 import Foundation
 import SQLite3
+import LocalAuthentication
+import Security
 
 enum AgentAntigravityUsageTests {
     private static func varint(_ number: Int) -> Data {
@@ -34,6 +36,26 @@ enum AgentAntigravityUsageTests {
     }
 
     private static func accountSwitching(_ suite: TestSuite) throws {
+        var originalUI = DarwinBoolean(true)
+        _ = SecKeychainGetUserInteractionAllowed(&originalUI)
+        var keychainReads = 0
+        let denied = AgentAntigravityQuota.cliIdentity { query, _ in
+            keychainReads += 1
+            let values = query as NSDictionary
+            suite.expect(values[kSecUseAuthenticationUI] as? String == kSecUseAuthenticationUIFail as String
+                && (values[kSecUseAuthenticationContext] as? LAContext)?.interactionNotAllowed == true,
+                "background account lookup disallows both legacy Keychain and biometric authentication UI")
+            var legacyUI = DarwinBoolean(true)
+            suite.expect(SecKeychainGetUserInteractionAllowed(&legacyUI) == errSecSuccess && !legacyUI.boolValue,
+                         "legacy login-keychain ACL dialogs are disabled during background identity reads")
+            return errSecInteractionNotAllowed
+        }
+        suite.expect(denied == nil && keychainReads == 1,
+                     "denied Keychain access returns without an interactive retry")
+        var restoredUI = DarwinBoolean(false)
+        suite.expect(SecKeychainGetUserInteractionAllowed(&restoredUI) == errSecSuccess
+            && restoredUI.boolValue == originalUI.boolValue,
+            "a denied identity read restores the prior Keychain interaction policy")
         let first = Data(#"{"id_token_email":"first@example.test","token":{"access_token":"fixture-one"}}"#.utf8)
         let second = Data(#"{"id_token_email":"second@example.test","token":{"access_token":"fixture-two"}}"#.utf8)
         let identity1 = AgentAntigravityQuota.CLIIdentity.decode(first)

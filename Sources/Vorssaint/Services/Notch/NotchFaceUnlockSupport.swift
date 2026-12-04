@@ -540,6 +540,7 @@ enum NotchFaceUnlockKeychain {
     private static let keychainLock = NSLock()
 
     private typealias SetUserInteractionAllowedFn = @convention(c) (DarwinBoolean) -> OSStatus
+    private typealias GetUserInteractionAllowedFn = @convention(c) (UnsafeMutablePointer<DarwinBoolean>) -> OSStatus
 
     /// Cached handle to `SecKeychainSetUserInteractionAllowed` in `Security.framework`
     /// so silent reads suppress legacy `login.keychain-db` ACL dialogs with zero
@@ -550,6 +551,28 @@ enum NotchFaceUnlockKeychain {
         guard let sym = dlsym(handle, "SecKeychainSetUserInteractionAllowed") else { return nil }
         return unsafeBitCast(sym, to: SetUserInteractionAllowedFn.self)
     }()
+
+    private static let getUserInteractionAllowedFn: GetUserInteractionAllowedFn? = {
+        let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY | RTLD_NOLOAD)
+            ?? UnsafeMutableRawPointer(bitPattern: -2)
+        guard let sym = dlsym(handle, "SecKeychainGetUserInteractionAllowed") else { return nil }
+        return unsafeBitCast(sym, to: GetUserInteractionAllowedFn.self)
+    }()
+
+    /// Serialize background legacy reads with Face Unlock's authorization flow.
+    /// LAContext alone does not suppress traditional login-keychain ACL dialogs.
+    /// Restore the previous policy even when a denied read returns early.
+    static func performSilentRead(_ read: () -> OSStatus) -> OSStatus {
+        keychainLock.lock()
+        defer { keychainLock.unlock() }
+        var previous = DarwinBoolean(true)
+        guard let get = getUserInteractionAllowedFn, let set = setUserInteractionAllowedFn,
+              get(&previous) == errSecSuccess, set(false) == errSecSuccess else {
+            return errSecInteractionNotAllowed
+        }
+        defer { _ = set(previous) }
+        return read()
+    }
 
     private static func setLegacyKeychainUserInteractionAllowed(_ allowed: Bool) {
         _ = setUserInteractionAllowedFn?(DarwinBoolean(allowed))
