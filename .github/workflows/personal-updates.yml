@@ -68,6 +68,25 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - name: Archive built app bundles for signed release packaging
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        run: |
+          mkdir -p dist/bundles
+          ditto -c -k --keepParent build/stage/Vorssaint.app dist/bundles/Vorssaint.app.zip
+          ditto -c -k --keepParent 'build/stage.noindex/Vorssaint (Developer).app' dist/bundles/Vorssaint-Developer.app.zip
+      - name: Upload built app bundles
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: app-bundles-${{ github.sha }}
+          path: dist/bundles/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
   publish:
     name: Publish user update
     needs: build
@@ -75,7 +94,7 @@ jobs:
       github.repository == 'Shlok-gupta08/vorssaint-utils' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: macos-26
     timeout-minutes: 15
     environment: production-updates
     permissions:
@@ -85,14 +104,81 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.build.outputs.version }}
       VORSSAINT_BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+      SIGNING_P12_BASE64: ${{ secrets.VORSSAINT_SIGNING_P12_BASE64 }}
+      SIGNING_P12_PASSWORD: ${{ secrets.VORSSAINT_SIGNING_P12_PASSWORD }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Download verified update packages
+      - name: Download built app bundles
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --name "app-packages-$GITHUB_SHA" --dir dist/personal
+            --name "app-bundles-$GITHUB_SHA" --dir dist/bundles
+          test -f dist/bundles/Vorssaint.app.zip
+          test -f dist/bundles/Vorssaint-Developer.app.zip
+      - name: Sign release and developer apps with stable identity and package DMGs
+        shell: zsh {0}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SIGNING_P12_BASE64:-}" || -z "${SIGNING_P12_PASSWORD:-}" ]]; then
+            echo "Missing VORSSAINT_SIGNING_P12_BASE64 or VORSSAINT_SIGNING_P12_PASSWORD in production-updates environment." >&2
+            exit 1
+          fi
+          WORK="$(mktemp -d)"
+          KC="$WORK/vorssaint-release-signing.keychain-db"
+          P12="$WORK/identity.p12"
+          STAGE_RELEASE="$WORK/release"
+          STAGE_DEV="$WORK/dev"
+          cleanup() {
+            security delete-keychain "$KC" 2>/dev/null || true
+            rm -rf "$WORK"
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$SIGNING_P12_BASE64" | base64 --decode > "$P12"
+          security create-keychain -p "$SIGNING_P12_PASSWORD" "$KC"
+          security set-keychain-settings "$KC"
+          security unlock-keychain -p "$SIGNING_P12_PASSWORD" "$KC"
+          security import "$P12" -k "$KC" -P "$SIGNING_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$SIGNING_P12_PASSWORD" "$KC" >/dev/null
+          EXISTING=(${(f)"$(security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"})
+          security list-keychains -d user -s "$KC" "${EXISTING[@]}"
+
+          IDENTITY="Vorssaint Utils Signing"
+          sign_variant() {
+            local bundle="$1"
+            local bundle_id="$2"
+            local helper="$bundle/Contents/Library/LaunchServices/${bundle_id}.fan-control"
+            local adapter="$bundle/Contents/Frameworks/libVorssaintNowPlaying.dylib"
+            local worker="$bundle/Contents/MacOS/VorssaintDictationWorker"
+            xattr -c -r "$bundle" 2>/dev/null || true
+            [[ -f "$helper" ]] && codesign --force --strip-disallowed-xattrs --identifier "${bundle_id}.fan-control" --sign "$IDENTITY" "$helper"
+            [[ -f "$adapter" ]] && codesign --force --strip-disallowed-xattrs --identifier "${bundle_id}.now-playing" --sign "$IDENTITY" "$adapter"
+            [[ -f "$worker" ]] && codesign --force --strip-disallowed-xattrs --sign "$IDENTITY" "$worker"
+            codesign --force --strip-disallowed-xattrs --sign "$IDENTITY" "$bundle"
+            codesign --verify --deep --strict "$bundle"
+          }
+
+          verify_dmg() {
+            local dmg="$1"
+            for attempt in 1 2 3 4 5; do
+              hdiutil verify "$dmg" && return 0
+              (( attempt < 5 )) || return 1
+              sleep 2
+            done
+          }
+
+          mkdir -p "$STAGE_RELEASE" "$STAGE_DEV" dist/personal
+          ditto -x -k dist/bundles/Vorssaint.app.zip "$STAGE_RELEASE"
+          ditto -x -k dist/bundles/Vorssaint-Developer.app.zip "$STAGE_DEV"
+
+          sign_variant "$STAGE_RELEASE/Vorssaint.app" "com.vorssaint.utils"
+          sign_variant "$STAGE_DEV/Vorssaint (Developer).app" "com.vorssaint.utils.dev"
+
+          hdiutil create -volname Vorssaint -srcfolder "$STAGE_RELEASE" -format UDZO dist/personal/Vorssaint.dmg
+          verify_dmg dist/personal/Vorssaint.dmg
+          hdiutil create -volname 'Vorssaint Developer' -srcfolder "$STAGE_DEV" -format UDZO dist/personal/Vorssaint-Developer.dmg
+          verify_dmg dist/personal/Vorssaint-Developer.dmg
           test -f dist/personal/Vorssaint.dmg
           test -f dist/personal/Vorssaint-Developer.dmg
       - name: Publish complete update
