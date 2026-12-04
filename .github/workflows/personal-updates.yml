@@ -45,13 +45,21 @@ jobs:
           ./build.sh
           mkdir -p dist/personal
           hdiutil create -volname Vorssaint -srcfolder build/stage -format UDZO dist/personal/Vorssaint.dmg
-          hdiutil verify dist/personal/Vorssaint.dmg
+          for attempt in 1 2 3 4 5; do
+            hdiutil verify dist/personal/Vorssaint.dmg && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep 2
+          done
       - name: Build developer app
         run: |
           ./build.sh --dev --optimized
           mkdir -p dist/personal
           hdiutil create -volname 'Vorssaint Developer' -srcfolder build/stage.noindex -format UDZO dist/personal/Vorssaint-Developer.dmg
-          hdiutil verify dist/personal/Vorssaint-Developer.dmg
+          for attempt in 1 2 3 4 5; do
+            hdiutil verify dist/personal/Vorssaint-Developer.dmg && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep 2
+          done
       - name: Save verified update packages
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
