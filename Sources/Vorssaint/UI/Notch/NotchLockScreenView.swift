@@ -126,15 +126,13 @@ struct NotchLockScreenIslandShape: Shape {
     }
 }
 
-/// The island at rest with a padlock beside the camera, and the music's bars
-/// on the other side while a song plays. The padlock closes as the Mac locks
-/// and opens as it unlocks, before the island returns underneath.
+/// The island at rest with a padlock beside the camera. The padlock closes as
+/// the Mac locks and opens as it unlocks, before the island returns underneath.
 struct NotchLockScreenIsland: View {
     @ObservedObject var model: NotchLockScreenModel
     let size: CGSize
     let cameraWidth: CGFloat
     var floating = false
-    @ObservedObject private var music = NotchMusicService.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewBuilder var body: some View {
@@ -143,28 +141,19 @@ struct NotchLockScreenIsland: View {
     }
 
     private var floatingCapsule: some View {
-        let playing = model.showsMusic(music.playback) && music.playback?.isPlaying == true
-        return HStack(spacing: 12) {
-            Image(systemName: model.padlockOpen ? "lock.open.fill" : "lock.fill")
-                .font(.system(size: min(13, size.height * 0.42), weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
-                .symbolEffect(.bounce, options: .speed(1.4), value: reduceMotion ? false : model.padlockOpen)
-            if playing {
-                NotchEqualizerBars(isPlaying: true, bars: 3, barWidth: 2,
-                                   height: min(11, size.height * 0.38),
-                                   tint: music.artworkTint?.color ?? .white)
-                    .transition(.opacity.combined(with: .scale))
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 13)
-        .frame(width: max(52, size.width), height: size.height)
-        .background(.black, in: Capsule())
-        .scaleEffect(model.islandRetracted ? 0.72 : 1)
-        .opacity(model.islandRetracted ? 0 : 1)
-        .animation(VorssaintMotion.spring(VorssaintMotion.openSpring, reduced: reduceMotion), value: model.islandRetracted)
-        .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: model.padlockOpen)
-        .accessibilityHidden(true)
+        Image(systemName: model.padlockOpen ? "lock.open.fill" : "lock.fill")
+            .font(.system(size: min(13, size.height * 0.42), weight: .semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.bounce, options: .speed(1.4), value: reduceMotion ? false : model.padlockOpen)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 13)
+            .frame(width: max(52, size.width), height: size.height)
+            .background(.black, in: Capsule())
+            .scaleEffect(model.islandRetracted ? 0.72 : 1)
+            .opacity(model.islandRetracted ? 0 : 1)
+            .animation(VorssaintMotion.spring(VorssaintMotion.openSpring, reduced: reduceMotion), value: model.islandRetracted)
+            .animation(VorssaintMotion.spring(VorssaintMotion.microSpring, reduced: reduceMotion), value: model.padlockOpen)
+            .accessibilityHidden(true)
     }
 
     private var attachedIsland: some View {
@@ -175,7 +164,6 @@ struct NotchLockScreenIsland: View {
         let radius = NotchLayout.surfaceRadius(height: cameraHeight)
         let shoulder = NotchLayout.shoulder(height: visibleHeight)
         let wing = max(0, (width - cameraWidth) / 2 - shoulder)
-        let playing = model.showsMusic(music.playback) && music.playback?.isPlaying == true
         let activeWidth = model.islandRetracted ? cameraWidth : width
 
         return VStack(spacing: 0) {
@@ -196,12 +184,7 @@ struct NotchLockScreenIsland: View {
 
                 Spacer(minLength: 0)
 
-                NotchEqualizerBars(isPlaying: playing, bars: 4, barWidth: 2.5,
-                                   height: min(12, cameraHeight * 0.38),
-                                   tint: music.artworkTint?.color ?? .white)
-                    .opacity(playing && !model.islandRetracted ? 1 : 0)
-                    .scaleEffect(model.islandRetracted ? 0.7 : 1.0)
-                    .animation(VorssaintMotion.spring(VorssaintMotion.openSpring, reduced: reduceMotion), value: model.islandRetracted)
+                Color.clear
                     .frame(width: wing, height: cameraHeight)
                     .allowsHitTesting(false)
             }
@@ -1159,7 +1142,6 @@ struct NotchLockScreenLevelHUD: View {
     let width: CGFloat
     let cameraWidth: CGFloat
     let bleed: CGFloat
-    @ObservedObject private var music = NotchMusicService.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1176,24 +1158,20 @@ struct NotchLockScreenLevelHUD: View {
                 let bodyWidth = max(cameraWidth, width - expandedShoulder * 2)
                 let activeWidth = bodyWidth + activeShoulder * 2
                 let wing = max(0, (bodyWidth - cameraWidth) / 2)
-                let playing = model.showsMusic(music.playback) && music.playback?.isPlaying == true
                 let rowHeight = max(0, expandedHeight - cameraHeight)
 
                 VStack(spacing: 0) {
                     Color.clear.frame(height: bleed)
 
-                    // Mirror the padlock + equalizer wings at their exact
-                    // coordinates so the island expands as one unified shape.
+                    // Mirror the padlock wing at its exact coordinate so the
+                    // island expands as one unified shape.
                     HStack(spacing: 0) {
                         Image(systemName: model.padlockOpen ? "lock.open.fill" : "lock.fill")
                             .font(.system(size: min(13, cameraHeight * 0.42), weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: wing, height: cameraHeight)
                         Spacer(minLength: 0)
-                        NotchEqualizerBars(isPlaying: playing, bars: 4, barWidth: 2.5,
-                                           height: min(12, cameraHeight * 0.38),
-                                           tint: music.artworkTint?.color ?? .white)
-                            .opacity(playing ? 1 : 0)
+                        Color.clear
                             .frame(width: wing, height: cameraHeight)
                     }
                     .frame(width: bodyWidth, height: cameraHeight)

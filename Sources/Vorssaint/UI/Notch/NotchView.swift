@@ -286,36 +286,81 @@ struct NotchView: View {
         .accessibilityAction { service.activatePillActivity(activity) }
     }
 
+    private struct PillContentPhase: Equatable {
+        let expanded: Bool
+        let noticeExpanded: Bool
+        let noticeEvent: NotchEvent?
+        let hasNotice: Bool
+        let widened: Bool
+        let focused: Bool
+    }
+
+    private var pillContentTransition: AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity.combined(with: .scale(scale: 0.92, anchor: .center)),
+                removal: .opacity.combined(with: .scale(scale: 0.92, anchor: .center))
+            )
+    }
+
     private func pillContent(_ activity: NotchCompactActivity, size: CGSize, x: CGFloat, focused: Bool, widened: Bool) -> some View {
-        ZStack(alignment: .top) {
-            if service.expanded && activity == service.expandedPillActivity {
-                if activity == .shortcuts { NotchShortcutsPanel(service: service) }
-                else if activity == .recording { NotchRecordingPanel(service: service) }
-                else if service.showingCall { NotchCallPanel(service: service) }
-                else { expanded }
-            } else if focused, service.noticeExpanded, let notice = service.notice, let content = notice.notification {
+        let isExpanded = service.expanded && activity == service.expandedPillActivity
+        let activeNotice = focused ? service.notice : nil
+        let isNoticeExpanded = focused && service.noticeExpanded && activeNotice?.notification != nil
+        let contentPhase = PillContentPhase(
+            expanded: isExpanded,
+            noticeExpanded: isNoticeExpanded,
+            noticeEvent: activeNotice?.event,
+            hasNotice: activeNotice != nil,
+            widened: widened,
+            focused: focused
+        )
+        let swapAnimation: Animation? = reduceMotion
+            ? nil
+            : (isExpanded ? VorssaintMotion.spring(VorssaintMotion.openSpring.speed(1 / NotchMotion.durationScale), reduced: false)
+                          : .spring(response: 0.28, dampingFraction: 0.86))
+        return ZStack(alignment: .top) {
+            if isExpanded {
+                Group {
+                    if activity == .shortcuts { NotchShortcutsPanel(service: service) }
+                    else if activity == .recording { NotchRecordingPanel(service: service) }
+                    else if service.showingCall { NotchCallPanel(service: service) }
+                    else { expanded }
+                }
+                .transition(pillContentTransition)
+            } else if isNoticeExpanded, let notice = activeNotice, let content = notice.notification {
                 NotchNotificationPreviewView(notice: notice, content: content, service: service)
                     .padding(.horizontal, NotchLayout.horizontalInset)
                     .padding(.top, service.geometry.safeContentTop)
                     .padding(.bottom, NotchLayout.bottomInset)
-            } else if focused, let notice = service.notice {
+                    .id(notice.notificationID?.uuidString ?? "\(notice.event)")
+                    .transition(pillContentTransition)
+            } else if let notice = activeNotice {
                 Group {
                     if !service.geometry.isNotched { NotchCapsuleNoticeView(notice: notice, geometry: service.geometry, size: size) }
                     else { NotchNoticeView(notice: notice, geometry: service.geometry, size: size) }
-                }.id(notice.event).transition(.opacity)
+                }
+                .id(notice.event)
+                .transition(pillContentTransition)
             } else if focused && service.geometry.isNotched {
                 physicalActivityStrip(activity)
                     .allowsHitTesting(false)
+                    .id(activity)
+                    .transition(pillContentTransition)
             } else if focused || widened {
                 activityStrip(activity, size: size)
+                    .id(activity)
+                    .transition(pillContentTransition)
             } else {
                 NotchPillCompactMark(activity: activity, geometry: service.activitySatelliteGeometry,
                                      physicalSide: service.geometry.isNotched,
                                      onReadingShapeChange: { service.refreshPresentation() })
+                    .id(activity)
+                    .transition(pillContentTransition)
             }
         }
-        .animation(VorssaintMotion.spring(VorssaintMotion.openSpring.speed(1 / NotchMotion.durationScale), reduced: reduceMotion),
-                   value: service.expanded && activity == service.expandedPillActivity)
+        .animation(swapAnimation, value: contentPhase)
         .modifier(NotchActivityViewport(size: size, x: x,
             geometry: focused ? service.geometry : service.activitySatelliteGeometry, focused: focused,
             cameraLevel: focused && !service.expanded && service.notice?.isLevelFeedback == true,
