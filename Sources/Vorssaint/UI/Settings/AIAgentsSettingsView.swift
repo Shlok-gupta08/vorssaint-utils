@@ -34,7 +34,7 @@ struct AIAgentsSettingsView: View {
     @AppStorage(DefaultsKey.notchAgentsCodex) private var codex = true
     @AppStorage(DefaultsKey.notchAgentsOpenCode) private var opencode = true
     @AppStorage(DefaultsKey.notchAgentsAntigravity) private var antigravity = true
-    @AppStorage(DefaultsKey.notchAgentsAntigravityQuotaSource) private var antigravityQuotaSource = AgentAntigravityQuotaSource.officialCLI.rawValue
+    @AppStorage(DefaultsKey.notchAgentsAntigravityQuotaSource) private var antigravityQuotaSource = AgentAntigravityQuotaSource.automatic.rawValue
     @AppStorage(DefaultsKey.notchAgentsShowAccountName) private var showAccountName = true
     @AppStorage(DefaultsKey.notchAgentsCardOrder) private var cardOrder = ""
     @AppStorage(DefaultsKey.notchAgentsHiddenCards) private var hiddenCards = ""
@@ -206,7 +206,7 @@ struct AIAgentsSettingsView: View {
                                     .padding(.vertical, 1.5)
                                     .background((hasCLI ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
                             }
-                            Text("Use the official Antigravity CLI (agy /usage) as the concrete source, or optionally keep legacy T3 token polling enabled.")
+                            Text("Automatic reads the official CLI and authenticated local T3 profiles. Existing account switches remain under your control.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

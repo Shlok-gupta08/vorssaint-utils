@@ -13,10 +13,12 @@ private final class AgentQuotaRedirectPolicy: NSObject, URLSessionTaskDelegate {
 }
 
 /// How Antigravity quota is fetched:
-/// - `officialCLI`: concrete default using the official `agy -p /usage` CLI.
+/// - `automatic`: reads available CLI and authenticated local profiles.
+/// - `officialCLI`: explicitly restricts reads to the official CLI.
 /// - `t3AndOfficial`: official `agy` CLI plus optional T3 OAuth token polling.
 /// - `t3Only`: legacy T3 OAuth token polling only.
 enum AgentAntigravityQuotaSource: String, CaseIterable, Identifiable {
+    case automatic
     case officialCLI
     case t3AndOfficial
     case t3Only
@@ -25,19 +27,20 @@ enum AgentAntigravityQuotaSource: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .automatic: return "Automatic (CLI + local profiles)"
         case .officialCLI: return "Official CLI (agy)"
         case .t3AndOfficial: return "Official CLI + T3"
         case .t3Only: return "T3 Only (Legacy)"
         }
     }
 
-    var includesOfficialCLI: Bool { self == .officialCLI || self == .t3AndOfficial }
-    var includesT3: Bool { self == .t3AndOfficial || self == .t3Only }
+    var includesOfficialCLI: Bool { self != .t3Only }
+    var includesT3: Bool { self != .officialCLI }
 
     static func current(in defaults: UserDefaults = .standard) -> AgentAntigravityQuotaSource {
         guard let raw = defaults.string(forKey: DefaultsKey.notchAgentsAntigravityQuotaSource),
               let parsed = AgentAntigravityQuotaSource(rawValue: raw) else {
-            return .officialCLI
+            return .automatic
         }
         return parsed
     }
@@ -90,11 +93,30 @@ final class AgentAntigravityQuota {
         return true
     }
 
+    /// Identity fields only; never search descriptions or arbitrary usage text.
+    /// JWT claims are a display hint, not an authentication decision.
+    static func accountEmail(in json: [String: Any]) -> String? {
+        for object in [json] + ["account", "user", "profile"].compactMap({ json[$0] as? [String: Any] }) {
+            for key in ["email", "id_token_email", "account_email"] {
+                if let email = object[key] as? String, isValidAccountEmail(email) { return email }
+            }
+        }
+        guard let jwt = json["id_token"] as? String, jwt.utf8.count <= 16_384 else { return nil }
+        let parts = jwt.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let email = claims["email"] as? String, isValidAccountEmail(email) else { return nil }
+        return email
+    }
+
     static func displayAccountLabel(for account: AgentAccount, resolvedEmail: String?) -> String? {
         if let email = resolvedEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
             return email
         }
-        if account.isGenericOfficialCLILabel { return nil }
+        if account.isGenericAutoLabel { return nil }
         let trimmed = account.label.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
@@ -149,6 +171,14 @@ final class AgentAntigravityQuota {
         let project: String?
         let accessToken: String?
         let expiry: Date?
+        var email: String? = nil
+        var allowsUserInfo = false
+
+        // Bind cached identity and quotas to the login, not the profile folder.
+        var fingerprint: String {
+            let identity = [clientID ?? "", refreshToken ?? accessToken ?? ""].joined(separator: "\n")
+            return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
 
         static func decode(_ data: Data) -> Credential? {
             guard data.count <= 65536,
@@ -157,15 +187,20 @@ final class AgentAntigravityQuota {
                 guard let value = json[key] as? String, !value.isEmpty else { return nil }
                 return value
             }
+            let scopes = (json["scopes"] as? [String]) ?? (text("scope") ?? "").split(separator: " ").map(String.init)
+            let allowsUserInfo = scopes.contains { $0 == "email" || $0 == "https://www.googleapis.com/auth/userinfo.email" }
+            let email = AgentAntigravityQuota.accountEmail(in: json)
             if let id = text("client_id"), let secret = text("client_secret"), let refresh = text("refresh_token") {
                 return Credential(clientID: id, clientSecret: secret, refreshToken: refresh,
-                    project: text("project_id"), accessToken: nil, expiry: nil)
+                    project: text("project_id"), accessToken: nil, expiry: nil,
+                    email: email, allowsUserInfo: allowsUserInfo)
             }
             guard let token = json["token"] as? [String: Any],
                   let access = token["access_token"] as? String, !access.isEmpty,
                   let rawExpiry = token["expiry"] as? String, let expiry = AgentTimestamp.parse(rawExpiry) else { return nil }
             return Credential(clientID: nil, clientSecret: nil, refreshToken: nil, project: nil,
-                              accessToken: access, expiry: expiry)
+                              accessToken: access, expiry: expiry,
+                              email: email ?? AgentAntigravityQuota.accountEmail(in: token), allowsUserInfo: allowsUserInfo)
         }
     }
 
@@ -174,7 +209,9 @@ final class AgentAntigravityQuota {
     }
 
     static func agyExecutable(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
-        let paths = [home.appending(path: ".local/bin/agy").path, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+        let paths = [home.appending(path: ".local/bin/agy").path,
+                     home.appending(path: ".gemini/bin/agy").path,
+                     home.appending(path: "bin/agy").path, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { "\($0)/agy" }
         return paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
     }
@@ -187,14 +224,18 @@ final class AgentAntigravityQuota {
         var seenPaths = Set<String>()
 
         let configured = AgentAccountRegistry.enabledAccounts(for: .antigravity, in: defaults, home: home)
-        for account in configured where !account.sourcePath.isEmpty && !account.isOfficialAntigravityCLI {
+        for account in configured where !account.sourcePath.isEmpty {
+            if account.isOfficialAntigravityCLI,
+               quotaSource != .automatic || agyExecutable(home: home) != nil { continue }
             let base = account.expandedURL
             let candidates = [
-                base.appending(path: "antigravity-oauth-token"),
-                base.appending(path: "antigravity-acp/antigravity-oauth-token"),
                 base.appending(path: "acp_token.json"),
                 base.appending(path: "antigravity-acp/acp_token.json"),
+                base.appending(path: "antigravity-oauth-token"),
+                base.appending(path: "antigravity-acp/antigravity-oauth-token"),
                 base.appending(path: "jetski-standalone-oauth-token"),
+                base.appending(path: "antigravity-cli/antigravity-oauth-token"),
+                base.appending(path: "antigravity/antigravity-oauth-token"),
                 base,
             ]
             if let match = candidates.first(where: {
@@ -205,22 +246,8 @@ final class AgentAntigravityQuota {
             }
         }
 
-        // Fallback only when no Antigravity accounts are configured in the registry yet
-        if sources.isEmpty && configured.isEmpty {
-            let root = home.appending(path: ".t3/userdata/providers/antigravity")
-            let profiles = ((try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [])
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            for (index, profile) in profiles.enumerated() {
-                let oauthFile = profile.appending(path: "antigravity-acp/antigravity-oauth-token")
-                let acpFile = profile.appending(path: "antigravity-acp/acp_token.json")
-                let file = fm.fileExists(atPath: oauthFile.path) ? oauthFile : acpFile
-                if fm.fileExists(atPath: file.path), seenPaths.insert(file.path).inserted {
-                    let label = profiles.count == 1 ? "Antigravity" : "Antigravity \(index + 1)"
-                    sources.append(CredentialSource(accountID: "t3:antigravity:\(profile.lastPathComponent)", label: label, url: file))
-                }
-            }
-        }
-
+        // Discovery already supplies local profiles. Do not scan around the
+        // registry here: an empty enabled list can be the user's explicit choice.
         return sources
     }
 
@@ -228,6 +255,8 @@ final class AgentAntigravityQuota {
         var credential: Credential
         var access: String?
         var expires: Date = .distantPast
+        var email: String? = nil
+        var identityAttemptedAccess: String? = nil
     }
 
     private struct CachedWindow: Codable {
@@ -260,6 +289,7 @@ final class AgentAntigravityQuota {
     private var lastPoll = Date.distantPast
     private var lastCLIPoll = Date.distantPast
     private var caches: [String: TokenCache] = [:]
+    private var previousSources: [String: CredentialSource] = [:]
     private var lastFileModified: [String: Date] = [:]
     private var hydratedCache = false
     private var cliProcess: Process?
@@ -311,6 +341,12 @@ final class AgentAntigravityQuota {
                                 accountLabel: Self.displayAccountLabel(for: cliAccount, resolvedEmail: identity.label)))
         }
         let sources = Self.credentialSources(home: home, defaults: defaults).filter { $0.accountID != cliAccount?.id }
+        let sourceIDs = Set(sources.map(\.accountID))
+        for (id, source) in previousSources where !sourceIDs.contains(id) {
+            caches.removeValue(forKey: id)
+            clearLimits(source)
+        }
+        previousSources = Dictionary(uniqueKeysWithValues: sources.map { ($0.accountID, $0) })
         if !hydratedCache {
             hydratedCache = true
             var cachedTargets: [(accountID: String, label: String)] = sources.map { ($0.accountID, $0.label) }
@@ -319,8 +355,7 @@ final class AgentAntigravityQuota {
             }
             deliverCachedLimits(for: cachedTargets)
         }
-        if let cliAccount, identity.fingerprint != "signed-out",
-           force || now.timeIntervalSince(lastCLIPoll) >= 15 {
+        if let cliAccount, force || now.timeIntervalSince(lastCLIPoll) >= 15 {
             lastCLIPoll = now
             pollCLI(account: cliAccount)
         }
@@ -339,12 +374,11 @@ final class AgentAntigravityQuota {
     }
 
     static func cliAccount(home: URL, defaults: UserDefaults = .standard) -> AgentAccount? {
-        guard AgentAntigravityQuotaSource.current(in: defaults).includesOfficialCLI else { return nil }
+        let mode = AgentAntigravityQuotaSource.current(in: defaults)
+        guard mode.includesOfficialCLI else { return nil }
         let enabled = AgentAccountRegistry.enabledAccounts(for: .antigravity, in: defaults, home: home)
-        if let official = enabled.first(where: { $0.isOfficialAntigravityCLI }) {
-            return official
-        }
-        return enabled.first(where: { !$0.isT3Antigravity })
+        if mode == .automatic, agyExecutable(home: home) == nil { return nil }
+        return enabled.first(where: { $0.isOfficialAntigravityCLI })
     }
 
     /// Only structured command output is accepted, never a model's response text.
@@ -380,7 +414,8 @@ final class AgentAntigravityQuota {
         windows.sort { ($0.minutes ?? .max) < ($1.minutes ?? .max) }
         return AgentLimits(provider: .antigravity, windows: windows, observedAt: observedAt,
                            source: .account, accountID: account.id,
-                           accountLabel: Self.displayAccountLabel(for: account, resolvedEmail: resolvedEmail))
+                           accountLabel: Self.displayAccountLabel(for: account,
+                               resolvedEmail: accountEmail(in: payload) ?? accountEmail(in: root) ?? resolvedEmail))
     }
 
     private func pollCLI(account: AgentAccount) {
@@ -423,7 +458,7 @@ final class AgentAntigravityQuota {
                 defer { try? handle.close() }
                 return try? handle.read(upToCount: 1 << 20)
             }()
-            let resolvedEmail = identity?.label ?? logData.flatMap(Self.cliLogAccountEmail)
+            let resolvedEmail = logData.flatMap(Self.cliLogAccountEmail) ?? identity?.label
             let result = process.terminationStatus == 0
                 ? Self.cliLimits(data, account: account, resolvedEmail: resolvedEmail, observedAt: Date()) : nil
             self?.queue.async { [weak self] in
@@ -451,9 +486,15 @@ final class AgentAntigravityQuota {
         let cliAccount = Self.cliAccount(home: home, defaults: defaults)
         for target in targets {
             guard let entry = saved[target.accountID] else { continue }
-            var cachedLabel = entry.accountLabel ?? target.label
+            let account = AgentAccountRegistry.accounts(in: defaults, home: home).first { $0.id == target.accountID }
+            var cachedLabel = account.flatMap { Self.displayAccountLabel(for: $0, resolvedEmail: nil) } ?? ""
+            if let source = Self.credentialSources(home: home, defaults: defaults).first(where: { $0.accountID == target.accountID }) {
+                guard let credential = Self.readCredential(source), entry.identityFingerprint == credential.fingerprint else { continue }
+                cachedLabel = entry.accountLabel ?? cachedLabel
+            }
             if let cliAccount, target.accountID == cliAccount.id {
                 guard let identity = currentCLIIdentity,
+                      identity.fingerprint != "unavailable", identity.fingerprint != "signed-out",
                       entry.identityFingerprint == identity.fingerprint else { continue }
                 let genericLabels: Set<String> = ["Antigravity (Official CLI)", "Antigravity (Standalone)", "Antigravity"]
                 let candidateEmail = entry.accountLabel.flatMap { genericLabels.contains($0) ? nil : $0 }
@@ -505,7 +546,7 @@ final class AgentAntigravityQuota {
                 )
             },
             identityFingerprint: limits.accountID == Self.cliAccount(home: home, defaults: defaults)?.id
-                ? currentCLIIdentity?.fingerprint : nil
+                ? currentCLIIdentity?.fingerprint : caches[accountID]?.credential.fingerprint
         )
         if let encoded = try? JSONEncoder().encode(saved) {
             defaults.set(encoded, forKey: Self.quotaCacheDefaultsKey)
@@ -513,30 +554,34 @@ final class AgentAntigravityQuota {
     }
 
     private func pollSource(_ source: CredentialSource, now: Date) {
-        guard !stopped, !inFlightAccounts.contains(source.accountID) else { return }
-        guard let size = (try? source.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 65536,
-              let data = try? Data(contentsOf: source.url), let next = Credential.decode(data) else { return }
-
-        if caches[source.accountID]?.credential != next {
-            caches[source.accountID] = TokenCache(credential: next)
+        guard !stopped else { return }
+        guard let next = Self.readCredential(source) else {
+            if caches.removeValue(forKey: source.accountID) != nil { clearLimits(source) }
+            return
         }
+        if caches[source.accountID]?.credential != next {
+            let switched = caches[source.accountID] != nil
+            caches[source.accountID] = TokenCache(credential: next, email: next.email)
+            if switched { clearLimits(source) }
+        }
+        guard !inFlightAccounts.contains(source.accountID) else { return }
         inFlightAccounts.insert(source.accountID)
 
         if let cached = caches[source.accountID], let access = cached.access, cached.expires > now.addingTimeInterval(60) {
-            fetch(access, project: next.project, source: source)
+            fetchWithIdentity(access, credential: next, source: source)
             return
         }
         if let access = next.accessToken, !access.isEmpty {
             if let expiry = next.expiry, expiry > now.addingTimeInterval(60) {
                 caches[source.accountID]?.access = access
                 caches[source.accountID]?.expires = expiry
-                fetch(access, project: next.project, source: source)
+                fetchWithIdentity(access, credential: next, source: source)
                 return
             }
             // If there is no client_id/client_secret to refresh locally, still attempt
             // the token once (Google may accept recently-expired tokens or return 401 cleanly).
             if next.clientID == nil || next.clientSecret == nil || next.refreshToken == nil {
-                fetch(access, project: next.project, source: source)
+                fetchWithIdentity(access, credential: next, source: source)
                 return
             }
         }
@@ -557,7 +602,7 @@ final class AgentAntigravityQuota {
         request.httpBody = body.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
         session.dataTask(with: request) { [weak self] data, response, _ in
             self?.queue.async { [weak self] in
-                guard let self, !self.stopped else { return }
+                guard let self, self.isCurrent(next, source: source) else { return }
                 guard (response as? HTTPURLResponse)?.statusCode == 200, let data, data.count <= 65536,
                       let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       let access = json["access_token"] as? String, !access.isEmpty,
@@ -566,14 +611,64 @@ final class AgentAntigravityQuota {
                     return
                 }
                 self.caches[source.accountID]?.access = access
+                if let email = Self.accountEmail(in: json) { self.caches[source.accountID]?.email = email }
                 self.caches[source.accountID]?.expires = Date().addingTimeInterval(duration)
-                self.fetch(access, project: next.project, source: source)
+                self.fetchWithIdentity(access, credential: next, source: source)
             }
         }.resume()
     }
 
-    private func fetch(_ access: String, project: String?, source: CredentialSource, fallback: Bool = false) {
-        guard !stopped else { return }
+    private static func readCredential(_ source: CredentialSource) -> Credential? {
+        guard let size = (try? source.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 65_536,
+              let data = try? Data(contentsOf: source.url) else { return nil }
+        return Credential.decode(data)
+    }
+
+    private func clearLimits(_ source: CredentialSource) {
+        changed(AgentLimits(provider: .antigravity, windows: [], observedAt: Date(),
+                            source: .account, accountID: source.accountID, accountLabel: nil))
+    }
+
+    /// Every asynchronous stage must still belong to the same on-disk login.
+    private func isCurrent(_ credential: Credential, source: CredentialSource) -> Bool {
+        guard !stopped else { return false }
+        guard caches[source.accountID]?.credential == credential,
+              Self.readCredential(source) == credential else {
+            inFlightAccounts.remove(source.accountID)
+            clearLimits(source)
+            queue.async { [weak self] in self?.poll(now: Date(), force: true) }
+            return false
+        }
+        return true
+    }
+
+    private func fetchWithIdentity(_ access: String, credential: Credential, source: CredentialSource) {
+        guard isCurrent(credential, source: source) else { return }
+        guard caches[source.accountID]?.email == nil, credential.allowsUserInfo,
+              caches[source.accountID]?.identityAttemptedAccess != access else {
+            fetch(access, credential: credential, source: source)
+            return
+        }
+        caches[source.accountID]?.identityAttemptedAccess = access
+        // Google's fixed HTTPS endpoint; redirects are refused by the session.
+        // Missing identity permission must never prevent quota retrieval.
+        var request = URLRequest(url: URL(string: "https://openidconnect.googleapis.com/v1/userinfo")!)
+        request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        session.dataTask(with: request) { [weak self] data, response, _ in
+            self?.queue.async { [weak self] in
+                guard let self, self.isCurrent(credential, source: source) else { return }
+                if (response as? HTTPURLResponse)?.statusCode == 200, let data, data.count <= 65_536,
+                   let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    self.caches[source.accountID]?.email = Self.accountEmail(in: json)
+                }
+                self.fetch(access, credential: credential, source: source)
+            }
+        }.resume()
+    }
+
+    private func fetch(_ access: String, credential: Credential, source: CredentialSource, fallback: Bool = false) {
+        guard isCurrent(credential, source: source) else { return }
+        let project = credential.project
         let host = fallback ? "cloudcode-pa.googleapis.com" : "daily-cloudcode-pa.googleapis.com"
         var request = URLRequest(url: URL(string: "https://\(host)/v1internal:retrieveUserQuotaSummary")!)
         request.httpMethod = "POST"
@@ -583,7 +678,7 @@ final class AgentAntigravityQuota {
         request.httpBody = try? JSONSerialization.data(withJSONObject: project.map { ["project": $0] } ?? [:])
         session.dataTask(with: request) { [weak self] data, response, _ in
             self?.queue.async { [weak self] in
-                guard let self, !self.stopped else { return }
+                guard let self, self.isCurrent(credential, source: source) else { return }
                 if (response as? HTTPURLResponse)?.statusCode == 401 {
                     self.caches[source.accountID]?.expires = .distantPast
                 }
@@ -591,12 +686,14 @@ final class AgentAntigravityQuota {
                     ? data.flatMap { AgentAntigravityActivity.limits($0, observed: Date()) } : nil
                 if var reading {
                     reading.accountID = source.accountID
-                    reading.accountLabel = source.label
+                    let account = AgentAccountRegistry.accounts(in: self.defaults, home: self.home).first { $0.id == source.accountID }
+                    reading.accountLabel = self.caches[source.accountID]?.email
+                        ?? account.flatMap { Self.displayAccountLabel(for: $0, resolvedEmail: nil) }
                     self.inFlightAccounts.remove(source.accountID)
                     self.saveCachedLimits(reading)
                     self.changed(reading)
                 } else if !fallback {
-                    self.fetch(access, project: project, source: source, fallback: true)
+                    self.fetch(access, credential: credential, source: source, fallback: true)
                 } else {
                     self.inFlightAccounts.remove(source.accountID)
                 }

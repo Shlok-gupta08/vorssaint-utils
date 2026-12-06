@@ -60,7 +60,9 @@ struct AgentAccount: Codable, Equatable, Identifiable {
 
     var isGenericAutoLabel: Bool {
         if isGenericOfficialCLILabel { return true }
-        return label == provider.displayName
+        if isAutoDiscovered, let instance = t3InstanceID,
+           label.caseInsensitiveCompare(instance) == .orderedSame { return true }
+        return label.caseInsensitiveCompare(provider.displayName) == .orderedSame
             || label == "\(provider.displayName) (Default)"
     }
 
@@ -176,16 +178,19 @@ enum AgentAccountRegistry {
             let oauthFile = acpDir.appending(path: "antigravity-oauth-token")
             let tokenFile = acpDir.appending(path: "acp_token.json")
             guard fm.fileExists(atPath: acpDir.path) || fm.fileExists(atPath: oauthFile.path) || fm.fileExists(atPath: tokenFile.path) else { continue }
+            // A profile hash identifies its instance. Directory order cannot:
+            // assigning an unrelated instance can display another account's data.
             let matchedInstance = instancesByHash[hash]
-                ?? (index < agT3Instances.count ? agT3Instances[index] : nil)
             let label = matchedInstance?.displayName ?? (profileDirs.count == 1 ? "Antigravity" : "Antigravity \(index + 1)")
             found.append(AgentAccount(
                 id: "t3:antigravity:\(hash)",
                 provider: .antigravity,
                 label: label,
                 sourcePath: acpDir.path,
-                t3InstanceID: matchedInstance?.instanceID ?? (index == 0 ? "antigravity" : "antigravity_\(index + 1)"),
-                enabled: matchedInstance?.enabled ?? true,
+                t3InstanceID: matchedInstance?.instanceID,
+                // T3's provider enabled flag controls its driver, not whether
+                // Vorssaint can show quotas for an authenticated local profile.
+                enabled: fm.fileExists(atPath: tokenFile.path) || fm.fileExists(atPath: oauthFile.path),
                 isAutoDiscovered: true
             ))
         }
@@ -217,13 +222,13 @@ enum AgentAccountRegistry {
             ))
         }
 
-        // 4. Official Antigravity CLI (~/.gemini + `agy` binary) as its own concrete option
-        let geminiToken = home.appending(path: ".gemini/jetski-standalone-oauth-token")
-        let geminiBrain = home.appending(path: ".gemini/antigravity/brain")
-        let geminiCLIBrain = home.appending(path: ".gemini/antigravity-cli/brain")
+        // A leftover conversation folder is not a configured quota source.
         let hasOfficialCLI = AgentAntigravityQuota.agyExecutable(home: home) != nil
-        if hasOfficialCLI || fm.fileExists(atPath: geminiToken.path)
-            || fm.fileExists(atPath: geminiBrain.path) || fm.fileExists(atPath: geminiCLIBrain.path) {
+        let hasStandaloneToken = ["jetski-standalone-oauth-token", "antigravity-cli/antigravity-oauth-token",
+                                  "antigravity/antigravity-oauth-token"].contains {
+            fm.fileExists(atPath: home.appending(path: ".gemini/\($0)").path)
+        }
+        if hasOfficialCLI || hasStandaloneToken {
             found.append(AgentAccount(
                 id: officialAntigravityCLIID,
                 provider: .antigravity,
@@ -269,6 +274,8 @@ enum AgentAccountRegistry {
             var merged = entry
             if entry.isAutoDiscovered, let fresh = auto.first(where: { $0.id == entry.id }) {
                 if merged.sourcePath.isEmpty { merged.sourcePath = fresh.sourcePath }
+                // Remove stale guessed instance mappings; preserve user toggles.
+                if entry.isT3Antigravity, fresh.t3InstanceID == nil { merged.t3InstanceID = nil }
                 if entry.id == officialAntigravityCLIID,
                    merged.label == "Antigravity (Standalone)" || merged.label == "Antigravity",
                    fresh.label == "Antigravity (Official CLI)" {
