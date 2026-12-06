@@ -188,8 +188,10 @@ private struct NotchAgentLimitsCard: View {
 
     private var privateAccountLabel: String? {
         if showAccountName {
-            if let activeLabel = activeLimits?.accountLabel, !activeLabel.isEmpty { return activeLabel }
-            if let accountLabel, !accountLabel.isEmpty { return accountLabel }
+            if let activeLabel = activeLimits?.accountLabel, !activeLabel.isEmpty,
+               activeLabel.caseInsensitiveCompare(provider.displayName) != .orderedSame { return activeLabel }
+            if let accountLabel, !accountLabel.isEmpty,
+               accountLabel.caseInsensitiveCompare(provider.displayName) != .orderedSame { return accountLabel }
         }
         return nil
     }
@@ -419,10 +421,28 @@ private struct NotchAgentLimitsCard: View {
                 Text(text.noSession).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 lastUsed
             }
+        } else if provider == .antigravity {
+            Text(antigravitySetupMessage)
+                .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2)
         } else {
             Text(text.waitingForLimits).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2)
             lastUsed
         }
+    }
+
+    private var antigravitySetupMessage: String {
+        let mode = AgentAntigravityQuotaSource.current()
+        let account = AgentAccountRegistry.accounts().first { $0.id == accountID }
+        if account?.isT3Antigravity == true, !mode.includesT3 {
+            return "Select Automatic or T3 in AI Agents settings."
+        }
+        if account?.isOfficialAntigravityCLI == true,
+           AgentAntigravityQuota.agyExecutable() == nil,
+           !AgentAntigravityQuota.credentialSources(home: FileManager.default.homeDirectoryForCurrentUser)
+                .contains(where: { $0.accountID == accountID }) {
+            return "agy CLI not found. Install agy or select a signed-in local profile."
+        }
+        return "Waiting for Antigravity quota. Check sign-in and quota source in AI Agents settings."
     }
 
     /// Claude's plan limits come from the Claude app; the settings say how.
@@ -476,7 +496,8 @@ private struct NotchAgentSpendCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 NotchAgentCardHeader(title: text.spendCard, symbol: NotchAgentCard.spend.symbol) { periodMenu }
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text((usage.fullyPriced ? "" : "≥ ") + AgentFormat.cost(usage.total.cost))
+                    Text(!usage.fullyPriced && usage.total.cost == 0
+                         ? "—" : (usage.fullyPriced ? "" : "≥ ") + AgentFormat.cost(usage.total.cost))
                         .font(.system(size: 22, weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
