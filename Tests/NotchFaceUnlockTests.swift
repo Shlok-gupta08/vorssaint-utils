@@ -269,26 +269,68 @@ enum NotchFaceUnlockTests {
         })
         suite.expect(created && additions == 1, "new-item creation only follows item-not-found, not arbitrary update failures")
 
+        // The app database's master key is random and protected by Keychain,
+        // never recoverable from public hardware IDs plus Application Support.
+        let locator = URL(fileURLWithPath: "/tmp/face-storage-key-regression", isDirectory: true)
+        var secretAdds = 0
+        let deniedKey = NotchFaceUnlockKeychain.loadOrCreateStorageKey(
+            directory: locator, createIfMissing: true,
+            copyMatching: { _, _ in errSecAuthFailed },
+            add: { _ in secretAdds += 1; return errSecSuccess })
+        suite.expect(deniedKey == nil && secretAdds == 0,
+                     "denied access to an existing master key never generates a replacement")
+        let firstKey = NotchFaceUnlockKeychain.loadOrCreateStorageKey(
+            directory: locator, createIfMissing: true,
+            copyMatching: { query, _ in
+                let q = query as NSDictionary
+                suite.expect(q[kSecUseAuthenticationUI] as? String == kSecUseAuthenticationUIFail as String,
+                             "background master-key reads cannot open a Keychain prompt")
+                return errSecItemNotFound
+            }, add: { attributes in
+                let values = attributes as NSDictionary
+                secretAdds += 1
+                suite.expect((values[kSecValueData] as? Data)?.count == 32 && values[kSecAttrAccess] != nil,
+                             "the 256-bit random master key is saved with explicit signed-app trust")
+                suite.expect(values[kSecAttrAccessible] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String,
+                             "the master key remains local and device-only")
+                return errSecSuccess
+            })
+        let secondKey = NotchFaceUnlockKeychain.loadOrCreateStorageKey(
+            directory: locator, createIfMissing: true,
+            copyMatching: { _, _ in errSecItemNotFound }, add: { _ in errSecSuccess })
+        suite.expect(firstKey != nil && secondKey != nil && firstKey != secondKey,
+                     "identical public inputs cannot reconstruct the randomly generated master key")
+        let existingKey = Data(repeating: 81, count: 32)
+        let loadedKey = NotchFaceUnlockKeychain.loadOrCreateStorageKey(
+            directory: locator, createIfMissing: false,
+            copyMatching: { _, result in result?.pointee = existingKey as CFData; return errSecSuccess },
+            add: { _ in secretAdds += 1; return errSecSuccess })
+        suite.expect(loadedKey == existingKey.base64EncodedString() && secretAdds == 1,
+                     "existing master keys are read from Keychain and never rewritten")
+
         // Real dedicated app Keychain round-trip in an isolated temp folder (zero UI prompts).
         let isolatedDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vorssaint-face-kc-\(UUID().uuidString)", isDirectory: true)
         defer {
-            NotchFaceUnlockKeychain.deletePassword(directory: isolatedDir)
+            NotchFaceUnlockKeychain.deletePassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key")
             try? FileManager.default.removeItem(at: isolatedDir)
         }
-        suite.expect(!NotchFaceUnlockKeychain.hasPassword(directory: isolatedDir)
-                     && NotchFaceUnlockKeychain.readPassword(directory: isolatedDir) == nil,
+        suite.expect(!NotchFaceUnlockKeychain.hasPassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key")
+                     && NotchFaceUnlockKeychain.readPassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key") == nil,
                      "empty dedicated Face Unlock Keychain reports no stored password")
-        suite.expect(NotchFaceUnlockKeychain.savePassword("initial-secret", directory: isolatedDir)
-                     && NotchFaceUnlockKeychain.hasPassword(directory: isolatedDir)
-                     && NotchFaceUnlockKeychain.readPassword(directory: isolatedDir) == "initial-secret"
-                     && NotchFaceUnlockKeychain.canReadPasswordSilently(directory: isolatedDir),
+        suite.expect(NotchFaceUnlockKeychain.savePassword("initial-secret", directory: isolatedDir, keychainPassword: "isolated-fixture-key")
+                     && NotchFaceUnlockKeychain.hasPassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key")
+                     && NotchFaceUnlockKeychain.readPassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key") == "initial-secret"
+                     && NotchFaceUnlockKeychain.canReadPasswordSilently(directory: isolatedDir, keychainPassword: "isolated-fixture-key"),
                      "dedicated app Keychain creates, stores, and reads passwords silently with zero prompts")
-        suite.expect(NotchFaceUnlockKeychain.savePassword("updated-secret", directory: isolatedDir)
-                     && NotchFaceUnlockKeychain.readPassword(directory: isolatedDir) == "updated-secret",
+        suite.expect(NotchFaceUnlockKeychain.readPasswordResult(directory: isolatedDir, keychainPassword: "wrong-fixture-key") == .interactionRequired
+                     && NotchFaceUnlockKeychain.readPassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key") == "initial-secret",
+                     "denied database access fails closed and preserves the existing credential")
+        suite.expect(NotchFaceUnlockKeychain.savePassword("updated-secret", directory: isolatedDir, keychainPassword: "isolated-fixture-key")
+                     && NotchFaceUnlockKeychain.readPassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key") == "updated-secret",
                      "dedicated app Keychain updates password value silently without ACL prompts")
-        NotchFaceUnlockKeychain.deletePassword(directory: isolatedDir)
-        suite.expect(!NotchFaceUnlockKeychain.hasPassword(directory: isolatedDir)
+        NotchFaceUnlockKeychain.deletePassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key")
+        suite.expect(!NotchFaceUnlockKeychain.hasPassword(directory: isolatedDir, keychainPassword: "isolated-fixture-key")
                      && !FileManager.default.fileExists(atPath: NotchFaceUnlockKeychain.appKeychainURL(in: isolatedDir).path),
                      "deleting Face Unlock password removes the dedicated Keychain cleanly")
 

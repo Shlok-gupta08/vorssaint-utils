@@ -86,3 +86,14 @@ Developer credentials; they are not configured by the branch setup alone.
 Background Antigravity identity reads suppress Keychain UI. Metadata timestamps
 detect account switches immediately while the active Antigravity email is read
 directly from `agy`'s per-run log without requesting Keychain access.
+
+## Face Unlock credential storage
+
+The app database uses a random 256-bit unlock secret stored in macOS Keychain,
+with explicit trust for the app's signed identity. Application Support contains
+no master secret or material from which it can be reconstructed. A readable
+legacy Face Unlock credential can be copied without rewriting its permissions;
+the original remains available during migration. Background and lock-screen
+reads suppress all Keychain UI. Explicit Settings authorization may still need
+macOS approval, particularly for self-signed builds. Zero prompts across every
+future update cannot be promised without the platform's signing requirements.
