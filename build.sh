@@ -31,6 +31,7 @@ trap 'exit 1' INT TERM HUP
 DEV=0
 OPTIMIZED=0
 INSTALL=0
+COMPILE_ONLY=0
 TEST=0
 TEST_ARGS=()
 for arg in "$@"; do
@@ -38,11 +39,19 @@ for arg in "$@"; do
         --dev)     DEV=1 ;;
         --optimized) OPTIMIZED=1 ;;
         --install) INSTALL=1 ;;
+        --compile-only) COMPILE_ONLY=1 ;;
         --test)    TEST=1 ;;
         --test-suite=*) TEST=1; TEST_ARGS+=("--suite=${arg#*=}") ;;
         --list-tests) TEST=1; TEST_ARGS+=(--list) ;;
     esac
 done
+
+# Local type/build verification must not unlock a signing key or alter an
+# installed app. Production packaging and installations always keep signing.
+if (( COMPILE_ONLY && INSTALL )); then
+    echo "--compile-only cannot be combined with --install" >&2
+    exit 1
+fi
 
 if (( DEV )); then
     APP_NAME="Vorssaint (Developer)"
@@ -107,7 +116,7 @@ legacy_identity_installed() {
 # up front instead of falling through to ad-hoc — setup-signing.sh is free,
 # offline and idempotent. Gating on the install rather than the variant keeps
 # this off CI, where neither ci.yml nor release.yml passes --install.
-if (( DEV || INSTALL )) && [[ -z "$(developer_id_identity)" ]] \
+if (( (DEV || INSTALL) && ! COMPILE_ONLY )) && [[ -z "$(developer_id_identity)" ]] \
     && ! legacy_identity_installed; then
     echo "▸ No signing identity installed; creating the stable local one…"
     if ! ./Tools/setup-signing.sh; then
@@ -616,6 +625,11 @@ swiftc "${APP_OPTIMIZATION_FLAGS[@]}" -incremental -enable-batch-mode -j "$(sysc
     -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" "${VM_STATISTICS_COMPAT_FLAGS[@]}" "${HID_EVENT_SYSTEM_FLAGS[@]}" \
     "${BUILD_VARIANT_FLAGS[@]}" "${USAGE_CODEC_FLAGS[@]}" \
     "${APP_SOURCES[@]}" -o "build/$EXECUTABLE"
+if (( COMPILE_ONLY )); then
+    echo "✓ App compiled; packaging, signing and installation skipped."
+    exit 0
+fi
+
 
 echo "▸ Compiling protected fan helper…"
 swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" "${BUILD_VARIANT_FLAGS[@]}" \

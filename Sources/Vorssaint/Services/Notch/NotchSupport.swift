@@ -1010,8 +1010,21 @@ enum NotchCapsuleLayout {
     /// The widest surface the bar leaves: the display less its margins, and
     /// the menus' free space on both sides of the capsule's middle.
     static func availableWidth(_ geometry: NotchGeometry) -> CGFloat {
-        let room = geometry.compactSideRoom ?? 0
-        return max(0, min(geometry.screen.width - 24, geometry.cameraWidth + 2 * (room.isFinite ? max(0, room) : 0)))
+        guard let room = geometry.compactSideRoom, room.isFinite else {
+            // No menu measurement is available yet. A floating activity uses
+            // its own bounded default, never the user's adjustable idle width.
+            let fallback = geometry.floats ? Maximum.notification + side(geometry) * 2 : geometry.cameraWidth
+            return max(0, min(geometry.screen.width - 24, fallback))
+        }
+        // Measured room starts at the idle island's edges. Adding its width
+        // back recovers the physical free span, independently of the idle fit.
+        return max(0, min(geometry.screen.width - 24, geometry.cameraWidth + 2 * max(0, room)))
+    }
+
+    static func minimumActivityWidth(_ geometry: NotchGeometry) -> CGFloat {
+        guard geometry.floats else { return geometry.restingSize(showsContent: false).width }
+        let body = max(NotchLayout.capsuleRestingAspect * geometry.stripBodyHeight, geometry.stripBodyHeight * 2)
+        return min(availableWidth(geometry), (body + side(geometry) * 2).rounded())
     }
 
     /// The surface around a row `content` wide between `leading` and
@@ -1020,7 +1033,7 @@ enum NotchCapsuleLayout {
     static func surface(content: CGFloat, leading: CGFloat = endPadding, trailing: CGFloat = endPadding,
                         maximum: CGFloat, geometry: NotchGeometry) -> CGSize {
         let side = side(geometry)
-        let resting = geometry.restingSize(showsContent: false).width
+        let resting = minimumActivityWidth(geometry)
         let limit = max(resting, min(maximum + side * 2, availableWidth(geometry)).rounded(.down))
         let wanted = (max(0, content.isFinite ? content : 0) + leading + trailing + side * 2).rounded(.up)
         return CGSize(width: min(limit, max(resting, wanted)), height: geometry.stripHeight)
