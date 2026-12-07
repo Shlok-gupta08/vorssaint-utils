@@ -1,5 +1,25 @@
 [
   {
+    "tag_name": "v3.5.1+build.20261207151154",
+    "prerelease": false,
+    "draft": false,
+    "body": "Merge pull request #10 from Shlok-gupta08/develop\n\nCommit: fb06afffb8077e1145aa4ae423db47fc597b817d\n\nBuilt from `main`. Install from Vorssaint to preserve your app variant and settings.\n",
+    "assets": [
+      {
+        "name": "Vorssaint-Developer.dmg",
+        "browser_download_url": "https://github.com/Shlok-gupta08/vorssaint-utils/releases/download/v3.5.1%2Bbuild.20261207151154/Vorssaint-Developer.dmg",
+        "size": 44608208,
+        "digest": "sha256:2f000cb793a6de489f19daec0f70ec854de69b0b5488530bc23cef2cb749055a"
+      },
+      {
+        "name": "Vorssaint.dmg",
+        "browser_download_url": "https://github.com/Shlok-gupta08/vorssaint-utils/releases/download/v3.5.1%2Bbuild.20261207151154/Vorssaint.dmg",
+        "size": 44390264,
+        "digest": "sha256:77b0e8d824fa4da963ddf56c7d54dbfb275779e62e40462bf3c838dea5a1ff6b"
+      }
+    ]
+  },
+  {
     "tag_name": "v3.5.0+build.20261207091252",
     "prerelease": false,
     "draft": false,
