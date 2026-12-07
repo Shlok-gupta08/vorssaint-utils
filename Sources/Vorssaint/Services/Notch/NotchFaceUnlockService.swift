@@ -119,8 +119,7 @@ final class NotchFaceUnlockService: ObservableObject {
         accessibilityGranted = AXIsProcessTrusted()
         modelAvailable = FaceUnlockVisionPipeline.bundledModelURL() != nil
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
-        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.hasStableAccessPolicy()
-            && NotchFaceUnlockKeychain.canReadPasswordSilently()
+        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.canReadPasswordSilently()
         if let profile = NotchFaceUnlockProfile.load() {
             isEnrolled = !profile.embeddings.isEmpty
             pipeline.setEnrolledBank(profile.embeddings)
@@ -159,21 +158,15 @@ final class NotchFaceUnlockService: ObservableObject {
     @discardableResult
     func saveLoginPassword(_ password: String) -> Bool {
         let ok = NotchFaceUnlockKeychain.savePassword(password)
-        keychainAuthorizationError = ok ? "" : "macOS did not save the password. Your existing saved password is unchanged. Unlock your login keychain, then try again."
+        keychainAuthorizationError = ok ? "" : "Could not save the password to Vorssaint's local Keychain. Your existing saved password is unchanged."
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
-        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.hasStableAccessPolicy()
-            && NotchFaceUnlockKeychain.canReadPasswordSilently()
-        // If macOS still requires "Always Allow" for this build, trigger the
-        // prompt right now on the unlocked desktop so it never stalls the lock screen.
-        if ok, hasStoredPassword, !keychainAuthorized, !Self.isScreenLocked() {
-            authorizeKeychainAccessOnDesktop()
-        }
+        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.canReadPasswordSilently()
         return ok
     }
 
-    /// Requests macOS Keychain "Always Allow" approval ONLY while the desktop is
-    /// unlocked (never on the lock screen) so lock-screen unlocks are guaranteed
-    /// non-blocking.
+    /// Requests macOS Keychain access ONLY for migrating an unreadable legacy
+    /// `login.keychain-db` item while the desktop is unlocked. Never modifies
+    /// `login.keychain-db` ACLs and never runs on the lock screen.
     func authorizeKeychainAccessOnDesktop(completion: ((Bool) -> Void)? = nil) {
         guard !isAuthorizingKeychain else { return }
         keychainAuthorizationError = ""
@@ -189,7 +182,7 @@ final class NotchFaceUnlockService: ObservableObject {
             completion?(false)
             return
         }
-        if NotchFaceUnlockKeychain.hasStableAccessPolicy(), NotchFaceUnlockKeychain.canReadPasswordSilently() {
+        if NotchFaceUnlockKeychain.canReadPasswordSilently() {
             keychainAuthorized = true
             completion?(true)
             return
