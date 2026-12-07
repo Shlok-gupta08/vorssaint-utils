@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.5.2] - 2026-12-07
+
+### Fixed
+- Keep Face Unlock usable when the saved password is readable, without requiring older Keychain permissions to be rewritten.
+- Copy readable legacy credentials into a dedicated app Keychain protected by a random secret stored in macOS Keychain; retain the original credential during migration.
+- Keep background access silent and offer explicit authorization when macOS requires access approval. Never derive credential encryption keys from hardware identifiers or local salt files.
+
 ## [3.5.1] - 2026-12-07
 
 ### Fixed

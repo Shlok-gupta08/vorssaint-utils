@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vorssaint
 
 import CoreGraphics
+import CryptoKit
 import Darwin
 import Foundation
 import LocalAuthentication
@@ -561,6 +562,16 @@ struct NotchFaceUnlockProfile: Codable, Equatable {
 /// Local-only macOS Keychain storage for the login password used by convenience
 /// Face Unlock. Never synced to iCloud Keychain (`ThisDeviceOnly`).
 ///
+/// Storage design:
+/// - The dedicated app Keychain uses a cryptographically random unlock secret
+///   protected by the user's default Keychain, never derived from machine IDs or
+///   files. Both credentials restrict access to this application's signed identity.
+/// - Background reads never prompt. Explicit Settings authorization can request
+///   normal Keychain access; no existing login-Keychain ACL is rewritten.
+/// - Readable legacy credentials are copied without deleting the original.
+///   macOS remains the authority for access; future zero-prompt access cannot be
+///   guaranteed for self-signed distribution identities.
+///
 /// Safety invariant: lock-screen reads ALWAYS disable legacy macOS Keychain UI
 /// (`SecKeychainSetUserInteractionAllowed(false)`) AND `LAContext.interactionNotAllowed`
 /// so a hidden "Always Allow" modal can NEVER appear behind `loginwindow` and hang the Mac.
@@ -583,21 +594,20 @@ enum NotchFaceUnlockKeychain {
             case .authorized:
                 return nil
             case .passwordUnavailable(.notFound):
-                return "No saved login password was found. Save your Mac login password in Face Unlock setup."
+                return "No saved login password was found. Save your Mac login password in Re-enroll / Password…"
             case .passwordUnavailable(.failed(let status)):
-                return "macOS could not read the saved password (Keychain error \(status)). Unlock your login keychain in Keychain Access, then try Authorize again."
+                return "macOS could not read the saved Keychain credential (error \(status)). Re-enter your Mac login password in Re-enroll / Password… to save it in Vorssaint's local Keychain."
             case .passwordUnavailable:
-                return "macOS did not grant Keychain access. Unlock your login keychain in Keychain Access, then try Authorize again. If prompted, use the login keychain password."
+                return "macOS did not grant access to the saved Keychain credential. Unlock your login Keychain and retry Authorize, or open Re-enroll / Password… to save your Mac login password again. Your face enrollment is retained."
             case .policyUpdateFailed:
-                return "The password was accessible, but macOS did not approve updating its access permissions. Your saved password is unchanged. Try Authorize again and approve the Keychain prompt."
+                return "Could not save your password to Vorssaint's local Keychain. Your existing saved password is unchanged—re-enter your Mac login password in Re-enroll / Password… to retry."
             case .verificationFailed:
-                return "macOS has not confirmed access for future updates. Unlock your login keychain and try Authorize again. Your face enrollment is unchanged."
+                return "Could not verify silent Face Unlock access after saving. Re-enter your Mac login password in Re-enroll / Password… to retry. Your face enrollment is unchanged."
             }
         }
     }
 
     private static let keychainLock = NSLock()
-    private static var accessPolicyReady = false
 
     private typealias SetUserInteractionAllowedFn = @convention(c) (DarwinBoolean) -> OSStatus
     private typealias GetUserInteractionAllowedFn = @convention(c) (UnsafeMutablePointer<DarwinBoolean>) -> OSStatus
@@ -625,6 +635,10 @@ enum NotchFaceUnlockKeychain {
     static func performRead(allowUI: Bool = false, _ read: () -> OSStatus) -> OSStatus {
         keychainLock.lock()
         defer { keychainLock.unlock() }
+        return performReadLocked(allowUI: allowUI, read)
+    }
+
+    private static func performReadLocked(allowUI: Bool = false, _ read: () -> OSStatus) -> OSStatus {
         var previous = DarwinBoolean(true)
         guard let get = getUserInteractionAllowedFn, let set = setUserInteractionAllowedFn,
               get(&previous) == errSecSuccess, set(DarwinBoolean(allowUI)) == errSecSuccess else {
@@ -641,6 +655,14 @@ enum NotchFaceUnlockKeychain {
 
     static var account: String { NSUserName() }
 
+    static var defaultStoreDirectory: URL {
+        NotchFaceUnlockProfile.defaultURL.deletingLastPathComponent()
+    }
+
+    static func appKeychainURL(in directory: URL = defaultStoreDirectory) -> URL {
+        directory.appendingPathComponent("face-unlock.keychain-db", isDirectory: false)
+    }
+
     static func classifyReadStatus(_ status: OSStatus) -> ReadResult {
         switch status {
         case errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled:
@@ -653,8 +675,7 @@ enum NotchFaceUnlockKeychain {
     }
 
     /// A single trusted app, matched by its designated requirement (identifier
-    /// and signer), rather than a legacy per-build cdhash partition allowlist.
-    /// Keep the trust list explicit and limited to this signed application.
+    /// and signer). macOS still decides whether access requires approval.
     static func restrictedAccess() -> SecAccess? {
         var trusted: SecTrustedApplication?
         guard SecTrustedApplicationCreateFromPath(nil, &trusted) == errSecSuccess, let trusted else { return nil }
@@ -663,146 +684,353 @@ enum NotchFaceUnlockKeychain {
         return access
     }
 
-    private static func hasRestrictedAccess(_ access: SecAccess) -> Bool {
-        var list: CFArray?
-        guard SecAccessCopyACLList(access, &list) == errSecSuccess, let acls = list as? [SecACL] else { return false }
-        var decryptEntries = 0
-        for acl in acls {
-            let operations = SecACLCopyAuthorizations(acl) as? [String] ?? []
-            if operations.contains(kSecACLAuthorizationPartitionID as String) { return false }
-            if operations.contains(kSecACLAuthorizationDecrypt as String) {
-                var apps: CFArray?; var description: CFString?
-                var prompt = SecKeychainPromptSelector(rawValue: 0)
-                guard SecACLCopyContents(acl, &apps, &description, &prompt) == errSecSuccess,
-                      let trusted = apps as? [SecTrustedApplication], trusted.count == 1 else { return false }
-                decryptEntries += 1
+    /// Keep the database's random master secret under OS Keychain protection.
+    /// Application Support contents and hardware identifiers are not secret.
+    static func loadOrCreateStorageKey(
+        directory: URL, createIfMissing: Bool, allowUI: Bool = false,
+        copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching,
+        add: (CFDictionary) -> OSStatus = { SecItemAdd($0, nil) }
+    ) -> String? {
+        let context = LAContext()
+        context.interactionNotAllowed = !allowUI
+        let location = SHA256.hash(data: Data(directory.standardizedFileURL.path.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service + ".storage-key",
+            kSecAttrAccount: account + ":" + location,
+            kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne,
+            kSecUseAuthenticationContext: context,
+            kSecUseAuthenticationUI: allowUI ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail,
+        ]
+        func read() -> (OSStatus, Data?) {
+            var result: CFTypeRef?
+            let status = copyMatching(query as CFDictionary, &result)
+            return (status, result as? Data)
+        }
+        let (status, existing) = read()
+        if status == errSecSuccess {
+            guard let existing, existing.count == 32 else { return nil }
+            return existing.base64EncodedString()
+        }
+        // Denied access is never treated as a missing key: don't replace a key
+        // needed to decrypt an existing credential, or weaken its access policy.
+        guard status == errSecItemNotFound, createIfMissing,
+              let access = restrictedAccess() else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
+        let key = Data(bytes)
+        let item: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service + ".storage-key",
+            kSecAttrAccount: account + ":" + location,
+            kSecValueData: key, kSecAttrAccess: access,
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let added = add(item as CFDictionary)
+        if added == errSecSuccess { return key.base64EncodedString() }
+        if added == errSecDuplicateItem {
+            let (retryStatus, winner) = read()
+            if retryStatus == errSecSuccess, let winner, winner.count == 32 {
+                return winner.base64EncodedString()
             }
         }
-        return decryptEntries == 1
+        return nil
     }
 
-    /// Metadata-only policy check. Never mutate access controls during launch
-    /// or on the lock screen: legacy owner rules may require explicit approval.
-    static func hasStableAccessPolicy() -> Bool {
-        performRead {
-            if accessPolicyReady { return errSecSuccess }
-            let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword,
-                kSecAttrService: service, kSecAttrAccount: account,
-                kSecReturnRef: true, kSecMatchLimit: kSecMatchLimitOne,
-                kSecUseAuthenticationUI: kSecUseAuthenticationUIFail]
-            var result: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-            guard status == errSecSuccess, let result,
-                  CFGetTypeID(result) == SecKeychainItemGetTypeID() else { return status == errSecSuccess ? errSecParam : status }
-            let item = result as! SecKeychainItem
-            var access: SecAccess?
-            guard SecKeychainItemCopyAccess(item, &access) == errSecSuccess, let access,
-                  hasRestrictedAccess(access) else { return errSecAuthFailed }
-            accessPolicyReady = true
-            return errSecSuccess
-        } == errSecSuccess
+    /// Opens (and optionally creates) Vorssaint's private Face Unlock Keychain
+    /// using its OS-protected random master secret. Only explicit desktop
+    /// authorization may permit a prompt while accessing that secret.
+    private static func openAppKeychainLocked(createIfMissing: Bool, directory: URL,
+                                               allowUI: Bool = false, keychainPassword: String? = nil) -> SecKeychain? {
+        let fm = FileManager.default
+        let kcURL = appKeychainURL(in: directory)
+        let exists = fm.fileExists(atPath: kcURL.path)
+        guard exists || createIfMissing else { return nil }
+        guard let kcPassword = keychainPassword ?? loadOrCreateStorageKey(
+            directory: directory, createIfMissing: createIfMissing, allowUI: allowUI) else { return nil }
+        let passBytes = Array(kcPassword.utf8)
+        var kc: SecKeychain?
+        let status: OSStatus
+        if exists {
+            status = SecKeychainOpen(kcURL.path, &kc)
+        } else {
+            if !fm.fileExists(atPath: directory.path) {
+                try? fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            status = passBytes.withUnsafeBytes { buf in
+                SecKeychainCreate(kcURL.path, UInt32(buf.count), buf.baseAddress, false, nil, &kc)
+            }
+            if status == errSecSuccess, let kc {
+                var settings = SecKeychainSettings(
+                    version: UInt32(SEC_KEYCHAIN_SETTINGS_VERS1),
+                    lockOnSleep: false,
+                    useLockInterval: false,
+                    lockInterval: UInt32(INT_MAX)
+                )
+                _ = SecKeychainSetSettings(kc, &settings)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: kcURL.path)
+            }
+        }
+        guard status == errSecSuccess, let kc else { return nil }
+        let unlockStatus = passBytes.withUnsafeBytes { buf in
+            SecKeychainUnlock(kc, UInt32(buf.count), buf.baseAddress, true)
+        }
+        guard unlockStatus == errSecSuccess else { return nil }
+        return kc
     }
 
+    /// Saves the login password to Vorssaint's dedicated update-safe Keychain
+    /// (`face-unlock.keychain-db`). Saving never rewrites an old item's ACL.
     @discardableResult
     static func savePassword(_ password: String,
-                             update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
-                             add: (CFDictionary) -> OSStatus = { SecItemAdd($0, nil) }) -> Bool {
-        guard let data = password.data(using: .utf8), !data.isEmpty, let access = restrictedAccess() else { return false }
-        return performRead(allowUI: true) {
-            let match: [CFString: Any] = [kSecClass: kSecClassGenericPassword,
-                kSecAttrService: service, kSecAttrAccount: account,
-                kSecUseAuthenticationUI: kSecUseAuthenticationUIAllow]
-            let attributes: [CFString: Any] = [kSecValueData: data, kSecAttrAccess: access]
-            var status = update(match as CFDictionary, attributes as CFDictionary)
+                             directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> Bool {
+        guard let data = password.data(using: .utf8), !data.isEmpty,
+              let access = restrictedAccess() else { return false }
+        let saved = performRead(allowUI: false) {
+            guard let kc = openAppKeychainLocked(createIfMissing: true, directory: directory, keychainPassword: keychainPassword) else {
+                return errSecNotAvailable
+            }
+            let match: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecUseKeychain: kc,
+                kSecMatchSearchList: [kc] as CFArray,
+                kSecAttrService: service,
+                kSecAttrAccount: account,
+                kSecUseAuthenticationUI: kSecUseAuthenticationUIFail,
+            ]
+            // Update value data ONLY on existing items (never mutate kSecAttrAccess,
+            // which would trigger a Keychain ACL prompt).
+            var status = SecItemUpdate(match as CFDictionary, [kSecValueData: data] as CFDictionary)
             if status == errSecItemNotFound {
-                var item = attributes
-                item[kSecClass] = kSecClassGenericPassword
-                item[kSecAttrService] = service
-                item[kSecAttrAccount] = account
-                item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                let item: [CFString: Any] = [
+                    kSecClass: kSecClassGenericPassword,
+                    kSecUseKeychain: kc,
+                    kSecAttrService: service,
+                    kSecAttrAccount: account,
+                    kSecValueData: data,
+                    kSecAttrAccess: access,
+                    kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                ]
+                status = SecItemAdd(item as CFDictionary, nil)
+            }
+            return status
+        } == errSecSuccess
+        return saved
+    }
+
+    /// Test seam exercising the value-only update + create-on-not-found write contract.
+    @discardableResult
+    static func savePassword(_ password: String,
+                             update: (CFDictionary, CFDictionary) -> OSStatus,
+                             add: (CFDictionary) -> OSStatus) -> Bool {
+        guard let data = password.data(using: .utf8), !data.isEmpty, let access = restrictedAccess() else { return false }
+        return performRead(allowUI: false) {
+            let match: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecAttrService: service,
+                kSecAttrAccount: account,
+                kSecUseAuthenticationUI: kSecUseAuthenticationUIFail,
+            ]
+            var status = update(match as CFDictionary, [kSecValueData: data] as CFDictionary)
+            if status == errSecItemNotFound {
+                let item: [CFString: Any] = [
+                    kSecClass: kSecClassGenericPassword,
+                    kSecAttrService: service,
+                    kSecAttrAccount: account,
+                    kSecValueData: data,
+                    kSecAttrAccess: access,
+                    kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                ]
                 status = add(item as CFDictionary)
             }
-            // Never delete the existing item before a replacement has succeeded.
-            if status == errSecSuccess { accessPolicyReady = false }
             return status
         } == errSecSuccess
     }
 
-    /// Reads the stored login password. Pass `allowUI: false` (default) everywhere
-    /// except explicit unlocked-desktop authorization flows so no Keychain modal
-    /// can ever block the lock screen.
-    static func readPasswordResult(allowUI: Bool = false,
-                                   copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching) -> ReadResult {
-        let context = LAContext()
-        context.interactionNotAllowed = !allowUI
-        let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service, kSecAttrAccount: account,
-            kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne,
-            kSecUseAuthenticationContext: context,
-            kSecUseAuthenticationUI: allowUI ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail]
+    private static func readFromAppKeychain(directory: URL, allowUI: Bool, keychainPassword: String?) -> ReadResult {
         var result: CFTypeRef?
-        let status = performRead(allowUI: allowUI) { copyMatching(query as CFDictionary, &result) }
+        let status = performRead(allowUI: allowUI) {
+            guard let kc = openAppKeychainLocked(createIfMissing: false, directory: directory, allowUI: allowUI, keychainPassword: keychainPassword) else {
+                return FileManager.default.fileExists(atPath: appKeychainURL(in: directory).path) ? errSecInteractionNotAllowed : errSecItemNotFound
+            }
+            let context = LAContext()
+            context.interactionNotAllowed = !allowUI
+            let query: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecUseKeychain: kc,
+                kSecMatchSearchList: [kc] as CFArray,
+                kSecAttrService: service,
+                kSecAttrAccount: account,
+                kSecReturnData: true,
+                kSecMatchLimit: kSecMatchLimitOne,
+                kSecUseAuthenticationContext: context,
+                kSecUseAuthenticationUI: allowUI ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail,
+            ]
+            return SecItemCopyMatching(query as CFDictionary, &result)
+        }
         if status == errSecSuccess, let data = result as? Data,
-           let password = String(data: data, encoding: .utf8), !password.isEmpty { return .value(password) }
+           let password = String(data: data, encoding: .utf8), !password.isEmpty {
+            return .value(password)
+        }
         return status == errSecSuccess ? .notFound : classifyReadStatus(status)
     }
 
+    private static func readFromLegacyLoginKeychain(
+        allowUI: Bool,
+        copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
+    ) -> ReadResult {
+        let context = LAContext()
+        context.interactionNotAllowed = !allowUI
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne,
+            kSecUseAuthenticationContext: context,
+            kSecUseAuthenticationUI: allowUI ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail,
+        ]
+        var result: CFTypeRef?
+        let status = performRead(allowUI: allowUI) { copyMatching(query as CFDictionary, &result) }
+        if status == errSecSuccess, let data = result as? Data,
+           let password = String(data: data, encoding: .utf8), !password.isEmpty {
+            return .value(password)
+        }
+        return status == errSecSuccess ? .notFound : classifyReadStatus(status)
+    }
+
+    /// Reads the stored login password. Checks Vorssaint's dedicated update-safe
+    /// Keychain first; if only a legacy `login.keychain-db` item exists and can be
+    /// read, migrates it silently into the dedicated Keychain without rewriting the legacy item's permissions.
+    static func readPasswordResult(allowUI: Bool = false,
+                                   directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> ReadResult {
+        let appResult = readFromAppKeychain(directory: directory, allowUI: allowUI, keychainPassword: keychainPassword)
+        if case .value = appResult {
+            return appResult
+        }
+        // Once a dedicated store exists it is authoritative. Never inject a
+        // stale legacy password when access to the current store is denied.
+        guard directory == defaultStoreDirectory,
+              !FileManager.default.fileExists(atPath: appKeychainURL(in: directory).path) else { return appResult }
+        let legacyResult = readFromLegacyLoginKeychain(allowUI: allowUI)
+        if case .value(let password) = legacyResult {
+            // Silently migrate readable legacy item into the dedicated Keychain
+            // without changing or deleting its legacy access rule.
+            _ = savePassword(password, directory: directory)
+            return .value(password)
+        }
+        if case .notFound = legacyResult, case .interactionRequired = appResult {
+            return .interactionRequired
+        }
+        return legacyResult
+    }
+
+    /// Test seam for legacy Keychain read interaction policy checks.
+    static func readPasswordResult(allowUI: Bool = false,
+                                   copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus) -> ReadResult {
+        readFromLegacyLoginKeychain(allowUI: allowUI, copyMatching: copyMatching)
+    }
+
     /// Silent non-interactive read only — safe to call during lock-screen unlock.
-    static func readPassword() -> String? {
-        if case .value(let password) = readPasswordResult(allowUI: false) {
+    static func readPassword(directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> String? {
+        if case .value(let password) = readPasswordResult(allowUI: false, directory: directory, keychainPassword: keychainPassword) {
             return password
         }
         return nil
     }
 
-    /// Fast, strictly non-interactive probe confirming this exact signed binary
-    /// can read the stored password without macOS popping up an ACL prompt.
-    static func canReadPasswordSilently() -> Bool {
-        if case .value(let password) = readPasswordResult(allowUI: false) {
+    /// Fast, strictly non-interactive probe confirming this signed binary can
+    /// read the stored password without macOS popping up an ACL prompt.
+    static func canReadPasswordSilently(directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> Bool {
+        if case .value(let password) = readPasswordResult(allowUI: false, directory: directory, keychainPassword: keychainPassword) {
             return !password.isEmpty
         }
         return false
     }
 
-    /// Explicit Settings action. One-time authorization also replaces the old
-    /// per-build policy, so Always Allow does not need to be repeated next release.
+    /// Explicit Settings action for access to the current store or legacy items.
+    /// Never modifies existing login-Keychain ACLs. Background and lock-screen
+    /// callers always use silent reads instead.
     @discardableResult
     static func authorizeOnDesktop(
-        hasStablePolicy: () -> Bool = hasStableAccessPolicy,
-        canReadSilently: () -> Bool = canReadPasswordSilently,
+        canReadSilently: () -> Bool = { canReadPasswordSilently() },
         read: () -> ReadResult = { readPasswordResult(allowUI: true) },
         save: (String) -> Bool = { savePassword($0) }
     ) -> AuthorizationResult {
-        if hasStablePolicy(), canReadSilently() { return .authorized }
+        if canReadSilently() { return .authorized }
         let result = read()
         guard case .value(let password) = result else { return .passwordUnavailable(result) }
         guard save(password) else { return .policyUpdateFailed }
-        guard hasStablePolicy(), canReadSilently() else { return .verificationFailed }
+        guard canReadSilently() else { return .verificationFailed }
         return .authorized
     }
 
-    static func hasPassword() -> Bool {
-        let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service, kSecAttrAccount: account,
-            kSecReturnAttributes: true, kSecMatchLimit: kSecMatchLimitOne,
-            kSecUseAuthenticationUI: kSecUseAuthenticationUIFail]
-        return performRead { SecItemCopyMatching(query as CFDictionary, nil) } == errSecSuccess
-    }
-
-    static func deletePassword() {
-        keychainLock.lock()
-        defer { keychainLock.unlock() }
-        deletePasswordLocked()
-        accessPolicyReady = false
-    }
-
-    private static func deletePasswordLocked() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+    static func hasPassword(directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> Bool {
+        let inAppKeychain = performRead(allowUI: false) {
+            guard let kc = openAppKeychainLocked(createIfMissing: false, directory: directory, keychainPassword: keychainPassword) else {
+                return errSecItemNotFound
+            }
+            let query: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecUseKeychain: kc,
+                kSecMatchSearchList: [kc] as CFArray,
+                kSecAttrService: service,
+                kSecAttrAccount: account,
+                kSecReturnAttributes: true,
+                kSecMatchLimit: kSecMatchLimitOne,
+                kSecUseAuthenticationUI: kSecUseAuthenticationUIFail,
+            ]
+            return SecItemCopyMatching(query as CFDictionary, nil)
+        } == errSecSuccess
+        // Metadata must still advertise an existing store when its protected
+        // master key needs approval, so Settings offers Authorize instead of
+        // misleadingly claiming that no password was saved.
+        if inAppKeychain || FileManager.default.fileExists(atPath: appKeychainURL(in: directory).path) { return true }
+        guard directory == defaultStoreDirectory else { return false }
+        let legacyQuery: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecReturnAttributes: true,
+            kSecMatchLimit: kSecMatchLimitOne,
+            kSecUseAuthenticationUI: kSecUseAuthenticationUIFail,
         ]
-        SecItemDelete(query as CFDictionary)
+        return performRead(allowUI: false) { SecItemCopyMatching(legacyQuery as CFDictionary, nil) } == errSecSuccess
+    }
+
+    static func deletePassword(directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) {
+        _ = performRead(allowUI: false) {
+            if let kc = openAppKeychainLocked(createIfMissing: false, directory: directory, keychainPassword: keychainPassword) {
+                let query: [CFString: Any] = [
+                    kSecClass: kSecClassGenericPassword,
+                    kSecUseKeychain: kc,
+                    kSecMatchSearchList: [kc] as CFArray,
+                    kSecAttrService: service,
+                    kSecAttrAccount: account,
+                ]
+                _ = SecItemDelete(query as CFDictionary)
+                _ = SecKeychainDelete(kc)
+            }
+            return errSecSuccess
+        }
+        let fm = FileManager.default
+        try? fm.removeItem(at: appKeychainURL(in: directory))
+        if directory == defaultStoreDirectory {
+            deleteLegacyLoginKeychainItemSilently()
+        }
+    }
+
+    private static func deleteLegacyLoginKeychainItemSilently() {
+        _ = performRead(allowUI: false) {
+            let query: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecAttrService: service,
+                kSecAttrAccount: account,
+                kSecUseAuthenticationUI: kSecUseAuthenticationUIFail,
+            ]
+            return SecItemDelete(query as CFDictionary)
+        }
     }
 }
 
