@@ -279,8 +279,8 @@ struct NotchFaceUnlockSettingsCard: View {
                         statusRow(
                             title: "Keychain Login Password",
                             ok: service.hasStoredPassword && service.keychainAuthorized,
-                            okText: "Ready (Always Allowed)",
-                            missingText: service.hasStoredPassword ? "Needs 'Always Allow'" : "Not set",
+                            okText: "Ready",
+                            missingText: service.hasStoredPassword ? "Needs authorization" : "Not set",
                             actionTitle: service.keychainNeedsAuthorization
                                 ? (service.isAuthorizingKeychain ? "Authorizing…" : "Authorize")
                                 : nil
@@ -294,7 +294,7 @@ struct NotchFaceUnlockSettingsCard: View {
                             Image(systemName: "key.fill")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.orange)
-                            Text("Click Authorize and choose \"Always Allow\" while unlocked so macOS never blocks Face ID on the lock screen.")
+                            Text("Authorize once while unlocked to migrate older Keychain permissions. Future updates signed by the same app keep access; launch and lock-screen checks stay silent.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -654,11 +654,11 @@ private struct NotchFaceUnlockEnrollmentSheet: View {
                     Spacer()
                     if service.hasStoredPassword {
                         if service.keychainAuthorized {
-                            Label("Saved & Always Allowed", systemImage: "lock.shield.fill")
+                            Label("Saved & authorized", systemImage: "lock.shield.fill")
                                 .font(.caption)
                                 .foregroundStyle(.green)
                         } else {
-                            Button(service.isAuthorizingKeychain ? "Authorizing…" : "Click to Always Allow") {
+                            Button(service.isAuthorizingKeychain ? "Authorizing…" : "Authorize Keychain") {
                                 service.authorizeKeychainAccessOnDesktop()
                             }
                             .buttonStyle(.bordered)

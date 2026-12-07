@@ -124,7 +124,9 @@ struct AIAgentsSettingsView: View {
         }
         .onChange(of: [String(weeklyEnabled), String(weeklyPersistent), String(weeklyGeneral),
                        String(weeklyEarlyHours), String(weeklyLateHours), String(weeklyEarlyPercent), String(weeklyLatePercent)]) {
-            weeklyLateHours = [1.0, 3, 6, 12, 24, 48].filter { $0 < weeklyEarlyHours && $0 <= weeklyLateHours }.last ?? 1
+            if weeklyLateHours != 0 {
+                weeklyLateHours = [1.0, 3, 6, 12, 24, 48].filter { $0 < weeklyEarlyHours && $0 <= weeklyLateHours }.last ?? 1
+            }
             weeklyLatePercent = min(weeklyLatePercent, weeklyEarlyPercent)
             usage.pageDidAppear()
         }
@@ -766,12 +768,13 @@ struct AIAgentsSettingsView: View {
                             Stepper("First alert percentage", value: $weeklyEarlyPercent, in: 5...95, step: 5).labelsHidden()
                         }
                         SettingsMenuRow(symbol: "clock", title: "Follow-up before reset", selection: $weeklyLateHours) {
+                            Text("None").tag(0.0)
                             ForEach([1.0, 3, 6, 12, 24, 48].filter { $0 < weeklyEarlyHours }, id: \.self) {
                                 Text("\(Int($0)) hours").tag($0)
                             }
                         }
                     }
-                    SettingsRow(symbol: "percent", title: "Follow-up / general: more than \(Int(weeklyLatePercent))% left") {
+                    SettingsRow(symbol: "percent", title: "\(weeklyLateHours == 0 ? "General" : "Follow-up / general"): more than \(Int(weeklyLatePercent))% left") {
                         Stepper("Minimum unused percentage", value: $weeklyLatePercent, in: 1...weeklyEarlyPercent, step: 5).labelsHidden()
                     }
                     SettingsRow(symbol: "bell", title: "General reset notification",
