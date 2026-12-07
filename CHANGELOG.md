@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.5.2] - 2026-12-07
+
+### Fixed
+- Store Face Unlock's login password in a dedicated per-app Keychain (`face-unlock.keychain-db`, device-bound and restricted to Vorssaint's bundle ID and signing certificate) instead of `login.keychain-db`, eliminating recurring per-update Keychain prompts and login-keychain password dialogs.
+- Automatically migrate readable legacy `login.keychain-db` Face Unlock credentials silently into the dedicated Keychain, and allow re-saving the Mac login password directly with zero Keychain prompts.
+
 ## [3.5.1] - 2026-12-07
 
 ### Fixed

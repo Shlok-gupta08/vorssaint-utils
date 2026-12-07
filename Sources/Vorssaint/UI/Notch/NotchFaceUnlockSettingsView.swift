@@ -294,7 +294,7 @@ struct NotchFaceUnlockSettingsCard: View {
                             Image(systemName: "key.fill")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.orange)
-                            Text("Authorize once while unlocked to migrate older Keychain permissions. Future updates signed by the same app keep access; launch and lock-screen checks stay silent.")
+                            Text("Authorize once to read your older login Keychain entry, or re-enter your Mac login password in Re-enroll / Password… to save it directly in Vorssaint's update-safe Keychain with no Keychain password prompt.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
