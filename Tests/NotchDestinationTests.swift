@@ -120,6 +120,8 @@ enum NotchDestinationContract {
         var departingNotice: NotchNotice?
         var noticeExpanded = false
         var noticeWork: DispatchWorkItem?
+        var weeklyReminderNotices: [AgentWeeklyReminder] = []
+        var weeklyReminderWork: DispatchWorkItem?
         var compactActivity: NotchCompactActivity?
         var hoverState = NotchHoverState()
         var hoverWork: DispatchWorkItem?

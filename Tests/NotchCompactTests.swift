@@ -282,9 +282,17 @@ enum NotchCompactTests {
         for (target, rows) in [(12, 2), (900, 2), (901, 2), (901, 1), (0, 1)] {
             state.rows = rows
             state.selected = target
-            settle(host)
-            let marker = descendants(host).first { $0.identifier?.rawValue == "rail-\(target)" }
-            suite.expect(marker.map { host.bounds.intersects($0.convert($0.bounds, to: host)) } == true,
+            // Large animated jumps and a row-count relayout can take longer
+            // than one 300ms layout pass on a busy desktop. Wait for visibility,
+            // retaining the same bounded assertion rather than racing the spring.
+            var visible = false
+            for _ in 0..<10 {
+                settle(host)
+                let marker = descendants(host).first { $0.identifier?.rawValue == "rail-\(target)" }
+                visible = marker.map { host.bounds.intersects($0.convert($0.bounds, to: host)) } == true
+                if visible { break }
+            }
+            suite.expect(visible,
                          "selection \(target) remains visible after navigating or changing to \(rows) rail rows")
         }
         suite.expect(state.realized.count < 500,

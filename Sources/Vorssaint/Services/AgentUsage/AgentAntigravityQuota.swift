@@ -415,7 +415,8 @@ final class AgentAntigravityQuota {
         return AgentLimits(provider: .antigravity, windows: windows, observedAt: observedAt,
                            source: .account, accountID: account.id,
                            accountLabel: Self.displayAccountLabel(for: account,
-                               resolvedEmail: accountEmail(in: payload) ?? accountEmail(in: root) ?? resolvedEmail))
+                               resolvedEmail: accountEmail(in: payload) ?? accountEmail(in: root) ?? resolvedEmail),
+                           billing: .subscription)
     }
 
     private func pollCLI(account: AgentAccount) {
@@ -518,7 +519,8 @@ final class AgentAntigravityQuota {
                 observedAt: entry.observedAt,
                 source: .account,
                 accountID: target.accountID,
-                accountLabel: cachedLabel.isEmpty ? nil : cachedLabel
+                accountLabel: cachedLabel.isEmpty ? nil : cachedLabel,
+                billing: .subscription
             ))
         }
     }

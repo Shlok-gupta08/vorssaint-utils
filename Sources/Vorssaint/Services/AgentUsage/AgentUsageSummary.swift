@@ -95,6 +95,10 @@ struct AgentUsageSnapshot: Equatable {
     /// Per-account limits keyed by `AgentAccount.id` for multi-account setups.
     var accountLimits: [String: AgentLimits] = [:]
     var plans: [AgentProvider: AgentPlan] = [:]
+    var weeklyReminders: [AgentWeeklyReminder] = []
+    var activityProviders: [AgentProvider] {
+        AgentProvider.allCases.filter { p in live.contains { $0.provider == p } || weeklyReminders.contains { $0.provider == p } }
+    }
     var live: [AgentLiveSession] = []
     var claudeBlock: AgentBlock?
     /// The last half hour, scaled to an hour.
