@@ -572,6 +572,30 @@ enum NotchFaceUnlockKeychain {
         case failed(OSStatus)
     }
 
+    enum AuthorizationResult: Equatable {
+        case authorized
+        case passwordUnavailable(ReadResult)
+        case policyUpdateFailed
+        case verificationFailed
+
+        var failureMessage: String? {
+            switch self {
+            case .authorized:
+                return nil
+            case .passwordUnavailable(.notFound):
+                return "No saved login password was found. Save your Mac login password in Face Unlock setup."
+            case .passwordUnavailable(.failed(let status)):
+                return "macOS could not read the saved password (Keychain error \(status)). Unlock your login keychain in Keychain Access, then try Authorize again."
+            case .passwordUnavailable:
+                return "macOS did not grant Keychain access. Unlock your login keychain in Keychain Access, then try Authorize again. If prompted, use the login keychain password."
+            case .policyUpdateFailed:
+                return "The password was accessible, but macOS did not approve updating its access permissions. Your saved password is unchanged. Try Authorize again and approve the Keychain prompt."
+            case .verificationFailed:
+                return "macOS has not confirmed access for future updates. Unlock your login keychain and try Authorize again. Your face enrollment is unchanged."
+            }
+        }
+    }
+
     private static let keychainLock = NSLock()
     private static var accessPolicyReady = false
 
@@ -743,10 +767,18 @@ enum NotchFaceUnlockKeychain {
     /// Explicit Settings action. One-time authorization also replaces the old
     /// per-build policy, so Always Allow does not need to be repeated next release.
     @discardableResult
-    static func authorizeOnDesktop() -> Bool {
-        if hasStableAccessPolicy(), canReadPasswordSilently() { return true }
-        guard case .value(let password) = readPasswordResult(allowUI: true) else { return false }
-        return savePassword(password) && hasStableAccessPolicy() && canReadPasswordSilently()
+    static func authorizeOnDesktop(
+        hasStablePolicy: () -> Bool = hasStableAccessPolicy,
+        canReadSilently: () -> Bool = canReadPasswordSilently,
+        read: () -> ReadResult = { readPasswordResult(allowUI: true) },
+        save: (String) -> Bool = { savePassword($0) }
+    ) -> AuthorizationResult {
+        if hasStablePolicy(), canReadSilently() { return .authorized }
+        let result = read()
+        guard case .value(let password) = result else { return .passwordUnavailable(result) }
+        guard save(password) else { return .policyUpdateFailed }
+        guard hasStablePolicy(), canReadSilently() else { return .verificationFailed }
+        return .authorized
     }
 
     static func hasPassword() -> Bool {
