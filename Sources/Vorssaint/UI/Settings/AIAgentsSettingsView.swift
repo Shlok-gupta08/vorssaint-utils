@@ -47,6 +47,13 @@ struct AIAgentsSettingsView: View {
     @AppStorage(DefaultsKey.notchAgentsLimitAlert) private var limitAlert = true
     @AppStorage(DefaultsKey.notchAgentsLimitThreshold) private var limitThreshold = NotchAgentSupport.defaultLimitThreshold
     @AppStorage(DefaultsKey.notchAgentsDailyBudget) private var dailyBudget = 0.0
+    @AppStorage(DefaultsKey.notchAgentsWeeklyReminders) private var weeklyEnabled = true
+    @AppStorage(DefaultsKey.notchAgentsWeeklyPersistent) private var weeklyPersistent = true
+    @AppStorage(DefaultsKey.notchAgentsWeeklyGeneral) private var weeklyGeneral = true
+    @AppStorage(DefaultsKey.notchAgentsWeeklyEarlyHours) private var weeklyEarlyHours = 24.0
+    @AppStorage(DefaultsKey.notchAgentsWeeklyLateHours) private var weeklyLateHours = 12.0
+    @AppStorage(DefaultsKey.notchAgentsWeeklyEarlyPercent) private var weeklyEarlyPercent = 40.0
+    @AppStorage(DefaultsKey.notchAgentsWeeklyLatePercent) private var weeklyLatePercent = 20.0
     @AppStorage(DefaultsKey.notchAgentsPriceUpdates) private var priceUpdates = true
     @AppStorage(DefaultsKey.notchAgentsAccounts) private var accountsRaw = ""
     @AppStorage(DefaultsKey.notchAgentsLayoutConfig) private var layoutConfigRaw = ""
@@ -114,6 +121,12 @@ struct AIAgentsSettingsView: View {
                        accountsRaw, layoutConfigRaw]) { _, _ in
             AgentUsageService.shared.syncWithPreferences()
             NotchService.shared.syncWithPreferences()
+        }
+        .onChange(of: [String(weeklyEnabled), String(weeklyPersistent), String(weeklyGeneral),
+                       String(weeklyEarlyHours), String(weeklyLateHours), String(weeklyEarlyPercent), String(weeklyLatePercent)]) {
+            weeklyLateHours = [1.0, 3, 6, 12, 24, 48].filter { $0 < weeklyEarlyHours && $0 <= weeklyLateHours }.last ?? 1
+            weeklyLatePercent = min(weeklyLatePercent, weeklyEarlyPercent)
+            usage.pageDidAppear()
         }
         .sheet(isPresented: $showingAddAccount) { accountEditorSheet(existing: nil) }
         .sheet(item: $editingAccount) { account in accountEditorSheet(existing: account) }
@@ -732,6 +745,41 @@ struct AIAgentsSettingsView: View {
                     ForEach(NotchAgentSupport.budgets, id: \.self) { value in
                         Text(value == 0 ? text.off : AgentFormat.cost(value)).tag(value)
                     }
+                }
+            }
+
+            SettingsCard(title: "Unused weekly allowance") {
+                SettingsRow(symbol: "clock.badge.exclamationmark", title: "Weekly reset reminders",
+                            caption: "Subscription allowances only. API billing, spending caps, and expired or stale quota readings are excluded.") {
+                    Toggle("Weekly reset reminders", isOn: $weeklyEnabled).labelsHidden().toggleStyle(.switch)
+                }
+                if weeklyEnabled {
+                    SettingsRow(symbol: "bell.badge", title: "Persistent island alerts",
+                                caption: "Open the island and press OK to acknowledge. A later reminder can still alert you before the same reset.") {
+                        Toggle("Persistent island alerts", isOn: $weeklyPersistent).labelsHidden().toggleStyle(.switch)
+                    }
+                    SettingsMenuRow(symbol: "clock", title: "First reminder before reset", selection: $weeklyEarlyHours) {
+                        ForEach([6.0, 12, 24, 48, 72], id: \.self) { Text("\(Int($0)) hours").tag($0) }
+                    }
+                    if weeklyPersistent {
+                        SettingsRow(symbol: "percent", title: "First alert: at least \(Int(weeklyEarlyPercent))% left") {
+                            Stepper("First alert percentage", value: $weeklyEarlyPercent, in: 5...95, step: 5).labelsHidden()
+                        }
+                        SettingsMenuRow(symbol: "clock", title: "Follow-up before reset", selection: $weeklyLateHours) {
+                            ForEach([1.0, 3, 6, 12, 24, 48].filter { $0 < weeklyEarlyHours }, id: \.self) {
+                                Text("\(Int($0)) hours").tag($0)
+                            }
+                        }
+                    }
+                    SettingsRow(symbol: "percent", title: "Follow-up / general: more than \(Int(weeklyLatePercent))% left") {
+                        Stepper("Minimum unused percentage", value: $weeklyLatePercent, in: 1...weeklyEarlyPercent, step: 5).labelsHidden()
+                    }
+                    SettingsRow(symbol: "bell", title: "General reset notification",
+                                caption: "One normal island notification within the first reminder period when the persistent thresholds do not apply. Uses the minimum percentage above.") {
+                        Toggle("General reset notification", isOn: $weeklyGeneral).labelsHidden().toggleStyle(.switch)
+                    }
+                    Text("Reminders use the provider’s last reported weekly quota and reset time. Nothing is sent when 20% or less remains with the default settings.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
 

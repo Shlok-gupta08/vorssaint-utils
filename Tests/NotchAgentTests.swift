@@ -29,6 +29,7 @@ enum NotchAgentTests {
         summary(suite)
         AgentUsageSummaryCacheTests.run(suite)
         limits(suite)
+        AgentWeeklyReminderTests.run(suite)
         strip(suite)
         liveTurns(suite)
         reading(suite)

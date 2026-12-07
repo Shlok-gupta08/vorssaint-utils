@@ -311,6 +311,7 @@ if (( TEST )); then
         Sources/Vorssaint/Services/Notch/NotchLockScreenSupport.swift
         Sources/Vorssaint/Services/Notch/NotchFaceUnlockSupport.swift
         Sources/Vorssaint/Services/AgentUsage/AgentAccounts.swift
+        Sources/Vorssaint/Services/AgentUsage/AgentWeeklyReminders.swift
         Sources/Vorssaint/Services/AgentUsage/AgentUsageModels.swift
         Sources/Vorssaint/Services/AgentUsage/AgentPricing.swift
         Sources/Vorssaint/Services/AgentUsage/AgentLogParser.swift

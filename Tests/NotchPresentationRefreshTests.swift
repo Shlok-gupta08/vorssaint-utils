@@ -214,6 +214,9 @@ enum NotchPresentationRefreshContract {
         var musicDepartureWork: DispatchWorkItem?
         var noticeExpanded = false
         var notice: NotchNotice?
+        var weeklyReminderNotices: [AgentWeeklyReminder] = []
+        var weeklyReminderWork: DispatchWorkItem?
+        func presentNextWeeklyReminder() {}
         var noticeCanPresent: Bool { !expanded && !dragPlaceholder && captureControls == nil }
         var captureControls: CaptureOptions?
         var captureControlsCollapsed = false, captureSelectionInProgress = false

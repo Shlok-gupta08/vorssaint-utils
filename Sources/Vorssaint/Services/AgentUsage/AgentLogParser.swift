@@ -286,7 +286,8 @@ enum AgentLogParser {
             if let limits = payload["rate_limits"] as? [String: Any] {
                 if isMainBucket(limits), let windows = codexWindows(limits, observed: date), !windows.isEmpty {
                     entries.append(.limits(AgentLimits(provider: .codex, windows: windows,
-                                                       observedAt: date, source: .sessionLog)))
+                                                       observedAt: date, source: .sessionLog,
+                                                       billing: AgentQuotaBilling.plan(limits["plan_type"] as? String))))
                 }
                 if let plan = limits["plan_type"] as? String, !plan.isEmpty {
                     entries.append(.plan(plan, observedAt: date))

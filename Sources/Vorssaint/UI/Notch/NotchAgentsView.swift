@@ -12,6 +12,7 @@ struct NotchAgentsView: View {
     @AppStorage(DefaultsKey.notchAgentsLimitDisplay) private var display = NotchAgentLimitDisplay.remaining.rawValue
     @AppStorage(DefaultsKey.notchAgentsCardOrder) private var cardOrder = ""
     @AppStorage(DefaultsKey.notchAgentsHiddenCards) private var hiddenCards = ""
+    @AppStorage(DefaultsKey.notchAgentsShowAccountName) private var showAccountName = true
     @AppStorage(DefaultsKey.notchAgentsAccounts) private var accountsRaw = ""
     @AppStorage(DefaultsKey.notchAgentsLayoutConfig) private var layoutConfigRaw = ""
     @AppStorage(DefaultsKey.notchAgentsClaude) private var claude = true
@@ -59,6 +60,16 @@ struct NotchAgentsView: View {
                     Text(text.loading).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !usage.snapshot.weeklyReminders.isEmpty {
+                ScrollView {
+                    VStack(spacing: NotchAgentSupport.spacing) {
+                        ForEach(usage.snapshot.weeklyReminders) { reminder in
+                            weeklyReminderCard(reminder)
+                        }
+                        if !rows.isEmpty { grid(rows, now: usage.snapshot.now, config: layoutConfig) }
+                    }
+                }
+                .scrollIndicators(.automatic)
             } else if providers.isEmpty {
                 NotchEmptyView(symbol: "sparkles", message: text.empty)
             } else if rows.isEmpty {
@@ -79,6 +90,36 @@ struct NotchAgentsView: View {
         .frame(width: size.width, height: size.height, alignment: .top)
         .environment(\.locale, l10n.language.formattingLocale())
         .onAppear { usage.pageDidAppear() }
+    }
+
+    private func weeklyReminderCard(_ reminder: AgentWeeklyReminder) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                NotchAgentMark(provider: reminder.provider, size: 14, tint: reminder.provider.tint)
+                Text(reminder.title).font(.system(size: 11, weight: .semibold))
+                if showAccountName, let account = reminder.accountLabel {
+                    NotchAgentPrivateAccountLabel(account: account)
+                }
+                Spacer(minLength: 0)
+            }
+            Text(reminder.message(now: .now))
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if let reset = reminder.window.resetsAt {
+                    Text(reset, format: .dateTime.weekday().hour().minute())
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("OK") { usage.acknowledgeWeeklyReminder(reminder.id) }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .accessibilityLabel("Acknowledge \(reminder.provider.displayName) weekly reset reminder")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(reminder.provider.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(reminder.provider.tint.opacity(0.3)))
     }
 
     private func grid(_ rows: [[NotchAgentTile]], now: Date, config: NotchAgentLayoutConfig) -> some View {

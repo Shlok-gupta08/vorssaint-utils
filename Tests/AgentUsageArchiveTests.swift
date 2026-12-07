@@ -70,6 +70,12 @@ enum AgentUsageArchiveTests {
         }
         suite.expect(AgentUsageArchive.decode(AgentUsageArchive.encode(sourced, build: build), build: build) == sourced,
                      "limits keep where they came from: a log, the Claude app or the account")
+        var billed = contents
+        billed.store.limits = [AgentQuotaBilling.subscription, .api, .unknown].map {
+            AgentLimits(provider: .codex, windows: [], observedAt: now, source: .sessionLog, billing: $0)
+        }
+        suite.expect(AgentUsageArchive.decode(AgentUsageArchive.encode(billed, build: build), build: build) == billed,
+                     "subscription, API and unknown billing retain their reminder eligibility across relaunch")
         suite.expect(!first.saved.records.isEmpty && !first.saved.limits.isEmpty && first.saved.codexPlan != nil
                         && !first.saved.turns.isEmpty && cursor.state.fast && !cursor.state.model.isEmpty,
                      "the fixture saves records, limits, a plan, an open turn and parser context")
@@ -300,7 +306,7 @@ enum AgentUsageArchiveTests {
             ("AgentBillable", labels(sampleRecord.billable),
              ["tokens", "longCacheWrite", "fast", "domestic", "webSearches"]),
             ("AgentTokens", labels(sampleRecord.record.tokens), ["input", "cacheWrite", "cacheRead", "output", "reasoning"]),
-            ("AgentLimits", labels(sampleLimits), ["provider", "windows", "observedAt", "source", "accountID", "accountLabel"]),
+            ("AgentLimits", labels(sampleLimits), ["provider", "windows", "observedAt", "source", "accountID", "accountLabel", "billing"]),
             ("AgentLimitWindow", labels(sampleWindow), ["id", "kind", "minutes", "scope", "usedPercent", "resetsAt", "disabled"]),
             ("AgentLiveSession", labels(sampleTurn),
              ["id", "provider", "started", "lastActivity", "model", "project", "tokens", "cost", "accountID", "accountLabel"]),
