@@ -31,6 +31,7 @@ final class NotchFaceUnlockService: ObservableObject {
     @Published private(set) var hasStoredPassword = false
     @Published private(set) var keychainAuthorized = false
     @Published private(set) var isAuthorizingKeychain = false
+    @Published private(set) var keychainAuthorizationError = ""
     @Published private(set) var modelAvailable = false
     @Published private(set) var isFillLightActive = false
     @Published private(set) var lastMatchScore: Float = 0
@@ -158,6 +159,7 @@ final class NotchFaceUnlockService: ObservableObject {
     @discardableResult
     func saveLoginPassword(_ password: String) -> Bool {
         let ok = NotchFaceUnlockKeychain.savePassword(password)
+        keychainAuthorizationError = ok ? "" : "macOS did not save the password. Your existing saved password is unchanged. Unlock your login keychain, then try again."
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
         keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.hasStableAccessPolicy()
             && NotchFaceUnlockKeychain.canReadPasswordSilently()
@@ -173,13 +175,17 @@ final class NotchFaceUnlockService: ObservableObject {
     /// unlocked (never on the lock screen) so lock-screen unlocks are guaranteed
     /// non-blocking.
     func authorizeKeychainAccessOnDesktop(completion: ((Bool) -> Void)? = nil) {
+        guard !isAuthorizingKeychain else { return }
+        keychainAuthorizationError = ""
         guard !Self.isScreenLocked() else {
+            keychainAuthorizationError = "Unlock your Mac with its password first, then authorize Face Unlock from Settings. Keychain authorization cannot open on the lock screen."
             completion?(false)
             return
         }
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
         guard hasStoredPassword else {
             keychainAuthorized = false
+            keychainAuthorizationError = NotchFaceUnlockKeychain.AuthorizationResult.passwordUnavailable(.notFound).failureMessage ?? ""
             completion?(false)
             return
         }
@@ -188,16 +194,17 @@ final class NotchFaceUnlockService: ObservableObject {
             completion?(true)
             return
         }
-        guard !isAuthorizingKeychain else { return }
         isAuthorizingKeychain = true
+        NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let authorized = NotchFaceUnlockKeychain.authorizeOnDesktop()
+            let result = NotchFaceUnlockKeychain.authorizeOnDesktop()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isAuthorizingKeychain = false
                 self.hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
-                self.keychainAuthorized = authorized
-                completion?(authorized)
+                self.keychainAuthorized = result == .authorized
+                self.keychainAuthorizationError = result.failureMessage ?? ""
+                completion?(self.keychainAuthorized)
             }
         }
     }
@@ -214,6 +221,7 @@ final class NotchFaceUnlockService: ObservableObject {
         NotchFaceUnlockProfile.delete()
         NotchFaceUnlockKeychain.deletePassword()
         reloadStatus()
+        keychainAuthorizationError = ""
         testResultText = ""
         enrollmentProgress = 0
     }

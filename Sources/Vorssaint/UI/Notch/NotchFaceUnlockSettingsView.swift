@@ -314,6 +314,13 @@ struct NotchFaceUnlockSettingsCard: View {
                         }
                     }
 
+                    if !service.keychainAuthorizationError.isEmpty {
+                        Text(service.keychainAuthorizationError)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     // Action bar
                     HStack(spacing: 10) {
                         Button {
@@ -678,6 +685,12 @@ private struct NotchFaceUnlockEnrollmentSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(passwordInput.isEmpty)
+                }
+                if !service.keychainAuthorizationError.isEmpty {
+                    Text(service.keychainAuthorizationError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if passwordSavedBanner {
                     Text("Saved locally to macOS Keychain (device-only, never synced to iCloud).")

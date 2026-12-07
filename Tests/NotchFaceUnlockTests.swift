@@ -238,6 +238,18 @@ enum NotchFaceUnlockTests {
         _ = SecKeychainGetUserInteractionAllowed(&restored)
         suite.expect(blocked == .interactionRequired && !restored.boolValue,
                      "a silent credential read restores the previous interaction policy instead of enabling prompts globally")
+        let cancelled = NotchFaceUnlockKeychain.readPasswordResult(allowUI: true) { query, _ in
+            let values = query as NSDictionary
+            var legacy = DarwinBoolean(false)
+            _ = SecKeychainGetUserInteractionAllowed(&legacy)
+            suite.expect(legacy.boolValue && values[kSecUseAuthenticationUI] as? String == kSecUseAuthenticationUIAllow as String
+                         && (values[kSecUseAuthenticationContext] as? LAContext)?.interactionNotAllowed == false,
+                         "explicit desktop authorization enables both legacy and modern Keychain prompt paths")
+            return errSecUserCanceled
+        }
+        _ = SecKeychainGetUserInteractionAllowed(&restored)
+        suite.expect(cancelled == .interactionRequired && !restored.boolValue,
+                     "a cancelled desktop prompt restores the background no-prompt policy")
         var updates = 0, additions = 0
         let failed = NotchFaceUnlockKeychain.savePassword("fixture-only", update: { _, attributes in
             updates += 1
@@ -256,6 +268,29 @@ enum NotchFaceUnlockTests {
             return errSecSuccess
         })
         suite.expect(created && additions == 1, "new-item creation only follows item-not-found, not arbitrary update failures")
+        var authorizationWrites = 0
+        for failure in [NotchFaceUnlockKeychain.ReadResult.interactionRequired, .notFound, .failed(errSecNotAvailable)] {
+            let result = NotchFaceUnlockKeychain.authorizeOnDesktop(
+                hasStablePolicy: { false }, canReadSilently: { false }, read: { failure },
+                save: { _ in authorizationWrites += 1; return true })
+            suite.expect(result == .passwordUnavailable(failure) && result.failureMessage?.isEmpty == false,
+                         "failed desktop authorization returns an actionable result even when no password dialog opens")
+        }
+        suite.expect(authorizationWrites == 0, "a failed credential read never writes or replaces the saved password")
+        let rejectedPolicy = NotchFaceUnlockKeychain.authorizeOnDesktop(
+            hasStablePolicy: { false }, canReadSilently: { false }, read: { .value("fixture-only") }, save: { _ in false })
+        suite.expect(rejectedPolicy == .policyUpdateFailed && rejectedPolicy.failureMessage?.isEmpty == false,
+                     "denied permission migration is reported separately from successful password access")
+        let unverified = NotchFaceUnlockKeychain.authorizeOnDesktop(
+            hasStablePolicy: { false }, canReadSilently: { true }, read: { .value("fixture-only") }, save: { _ in true })
+        suite.expect(unverified == .verificationFailed,
+                     "a successful write alone does not falsely mark Face Unlock ready")
+        var migrated = false
+        let authorized = NotchFaceUnlockKeychain.authorizeOnDesktop(
+            hasStablePolicy: { migrated }, canReadSilently: { migrated }, read: { .value("fixture-only") },
+            save: { _ in migrated = true; return true })
+        suite.expect(authorized == .authorized && authorized.failureMessage == nil,
+                     "successful migration requires both a stable policy and silent password access")
         if let access = NotchFaceUnlockKeychain.restrictedAccess() {
             var list: CFArray?
             _ = SecAccessCopyACLList(access, &list)
