@@ -87,6 +87,7 @@ final class AgentUsageService: ObservableObject {
     private var claudeAppSamples: [AgentClaudeAppUsage.Sample] = []
     private var shippedPrices: AgentPriceList?
     private var limitNotifications = AgentLimitNotifications()
+    private var weeklyReminders = AgentWeeklyReminders(data: UserDefaults.standard.data(forKey: AgentWeeklyReminders.historyKey))
     private var budgetDay: Date?
     private var lastRootCheck = Date.distantPast
     /// Tells whether reading moved on since progress was last saved.
@@ -226,6 +227,17 @@ final class AgentUsageService: ObservableObject {
             store.updateLimits(reading)
             checkLimits()
             schedulePublish()
+        }
+    }
+
+    /// Only OK acknowledges a live reminder; opening or collapsing never does.
+    func acknowledgeWeeklyReminder(_ id: String) {
+        guard let reminder = snapshot.weeklyReminders.first(where: { $0.id == id }) else { return }
+        queue.async { [self] in
+            guard readerSession >= 0 else { return }
+            weeklyReminders.acknowledge(reminder)
+            UserDefaults.standard.set(weeklyReminders.data, forKey: AgentWeeklyReminders.historyKey)
+            publish()
         }
     }
 
@@ -565,7 +577,8 @@ final class AgentUsageService: ObservableObject {
             reportRenewals(now: now)
             if now.timeIntervalSince(lastSave) >= Self.saveInterval { saveProgress() }
             // Publish only when stored values or sliding time windows change.
-            if changed || inputs != before || AgentUsageSummary.movesWithClock(published, now: now) {
+            if changed || inputs != before || AgentUsageSummary.movesWithClock(published, now: now)
+                || AgentWeeklyReminderSettings.current().enabled {
                 schedulePublish()
             }
         }
@@ -666,6 +679,37 @@ final class AgentUsageService: ObservableObject {
             next.seen.insert(limits.provider)
         }
         next.live.sort { $0.started < $1.started }
+        var reminderSettings = AgentWeeklyReminderSettings.current()
+        reminderSettings.enabled = reminderSettings.enabled && NotchAgentSupport.isEnabled()
+        let previousHistory = weeklyReminders.data
+        let allAccounts = AgentAccountRegistry.accounts()
+        let configuredAccounts = allAccounts.filter(\.enabled)
+        var reminderLimits = next.limits
+        var reminderAccounts = next.accountLimits
+        for provider in [AgentProvider.codex, .claude] {
+            let id = "default:\(provider.rawValue)"
+            if allAccounts.contains(where: { $0.id == id }), reminderLimits[provider]?.accountID == nil {
+                reminderLimits[provider]?.accountID = id
+            }
+        }
+        func usesCodexAPI(_ base: URL) -> Bool {
+            let url = base.appending(path: "auth.json")
+            guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 1 << 20,
+                  let data = try? Data(contentsOf: url) else { return false }
+            return AgentQuotaBilling.codexAuthentication(data) == .api
+        }
+        if usesCodexAPI(home.appending(path: ".codex")) { reminderLimits[.codex]?.billing = .api }
+        for account in configuredAccounts where account.provider == .codex && !account.sourcePath.isEmpty {
+            if usesCodexAPI(account.expandedURL) { reminderAccounts[account.id]?.billing = .api }
+        }
+        let reminders = weeklyReminders.update(limits: reminderLimits, accounts: reminderAccounts,
+            providers: enabled, enabledAccounts: Set(configuredAccounts.map(\.id)),
+            settings: reminderSettings, now: next.now)
+        next.weeklyReminders = reminders.pending
+        if weeklyReminders.data != previousHistory {
+            UserDefaults.standard.set(weeklyReminders.data, forKey: AgentWeeklyReminders.historyKey)
+        }
+        for reminder in reminders.notifications { report(.weeklyReminder(reminder)) }
         published = next
         checkBudget(next)
         let checked = enabled.contains(.claude) ? claudeAppSamples.last(where: {
@@ -694,6 +738,9 @@ final class AgentUsageService: ObservableObject {
                       duration >= minimum else { return }
             case .limitWarning(let provider, _), .limitReset(let provider, _):
                 guard self.providers.contains(provider), NotchAgentSupport.limitThreshold() != nil else { return }
+            case .weeklyReminder(let reminder):
+                let settings = AgentWeeklyReminderSettings.current()
+                guard self.providers.contains(reminder.provider), settings.enabled, settings.general else { return }
             case .budgetReached:
                 guard NotchAgentSupport.dailyBudget() != nil else { return }
             }

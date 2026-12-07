@@ -24,7 +24,7 @@ enum AgentUsageArchive {
 
     private static let fileName = "agent-usage.bin"
     private static let magic: [UInt8] = Array("VAUA".utf8)
-    private static let format = 2
+    private static let format = 3
 
     /// The parser and the store change between versions; what one build
     /// read is not taken for what another would have.
@@ -291,6 +291,7 @@ enum AgentUsageArchive {
             case .claudeApp: count(1)
             case .account: count(2)
             }
+            string(value.billing.rawValue)
         }
 
         mutating func session(_ value: AgentLiveSession) {
@@ -435,7 +436,8 @@ enum AgentUsageArchive {
             case 2: source = .account
             default: throw Malformed()
             }
-            return AgentLimits(provider: provider, windows: windows, observedAt: observed, source: source)
+            guard let billing = AgentQuotaBilling(rawValue: try string()) else { throw Malformed() }
+            return AgentLimits(provider: provider, windows: windows, observedAt: observed, source: source, billing: billing)
         }
 
         mutating func session() throws -> AgentLiveSession {

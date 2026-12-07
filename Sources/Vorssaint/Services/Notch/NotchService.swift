@@ -154,6 +154,8 @@ final class NotchService: ObservableObject {
     private var hoverExitMonitors: [Any] = []
     private var hoverWork: DispatchWorkItem?
     private var noticeWork: DispatchWorkItem?
+    private var weeklyReminderNotices: [AgentWeeklyReminder] = []
+    private var weeklyReminderWork: DispatchWorkItem?
     private var departureWork: DispatchWorkItem?
     private var musicDepartureWork: DispatchWorkItem?
     private var presentedMusic: NotchCompactMusicSnapshot?
@@ -357,7 +359,8 @@ final class NotchService: ObservableObject {
     }
 
     var hasAgentActivity: Bool {
-        NotchAgentSupport.showsLiveActivity() && !AgentUsageService.shared.snapshot.live.isEmpty
+        !AgentUsageService.shared.snapshot.weeklyReminders.isEmpty
+            || (NotchAgentSupport.showsLiveActivity() && !AgentUsageService.shared.snapshot.live.isEmpty)
     }
 
     var hasCalendarActivity: Bool {
@@ -409,7 +412,7 @@ final class NotchService: ObservableObject {
         let finishing = NotchDownloadService.shared.items.contains { $0.active && !$0.completed && ($0.fraction ?? 0) >= 0.95 }
         return NotchPillActivityLayout.ordered(compactActivities, preferred: activitySelection.preferred,
             context: .init(musicPlaying: NotchMusicService.shared.playback?.isPlaying == true,
-                           agentsActive: !AgentUsageService.shared.snapshot.live.isEmpty,
+                           agentsActive: hasAgentActivity,
                            calendarImminent: imminent, downloadsFinishing: finishing))
     }
 
@@ -753,7 +756,7 @@ final class NotchService: ObservableObject {
     }
 
     private func musicAgentStripGeometry(in geometry: NotchGeometry) -> NotchGeometry {
-        geometry.compactMusicAgentGeometry(working: Set(AgentUsageService.shared.snapshot.live.map(\.provider)).count)
+        geometry.compactMusicAgentGeometry(working: AgentUsageService.shared.snapshot.activityProviders.count)
     }
 
     /// The wider side: the eye at the left end, or the reading, or the
@@ -835,7 +838,7 @@ final class NotchService: ObservableObject {
         case .music:
             return provisional.compactMusicArtworkSide + provisional.compactMusicArtworkInset
         case .agents:
-            let working = Set(AgentUsageService.shared.snapshot.live.map(\.provider)).count
+            let working = AgentUsageService.shared.snapshot.activityProviders.count
             let side = NotchTimerSupport.stripAgentMarkSize(height: height, working: working)
             return NotchAgentSupport.stripMarksWidth(working: working, height: height)
                 + provisional.compactActivityEdgeInset(boxHeight: side + 4, radius: (side + 4) / 2)
@@ -871,7 +874,7 @@ final class NotchService: ObservableObject {
         ]).width
         let reading = width.rounded(.up) + NotchAgentSupport.stripTextOuterInset(geometry: provisional)
         // Size the wing for every full-size mark, with space between them.
-        let working = Set(AgentUsageService.shared.snapshot.live.map(\.provider)).count
+        let working = AgentUsageService.shared.snapshot.activityProviders.count
         let marks = NotchAgentSupport.stripMarksWing(working: working, geometry: provisional)
         return max(reading + NotchAgentSupport.stripCameraGap, marks)
     }
@@ -975,7 +978,7 @@ final class NotchService: ObservableObject {
         let usage = AgentUsageService.shared.snapshot
         guard usage.loaded else { return nil }
         let providers = NotchAgentSupport.providers().filter(usage.seen.contains)
-        guard !providers.isEmpty else { return (0, 0) }
+        guard !providers.isEmpty || !usage.weeklyReminders.isEmpty else { return (0, 0) }
         let config = NotchAgentLayoutConfig.current()
         let accounts = AgentAccountRegistry.accounts()
         let tiles = NotchAgentSupport.customizedTiles(
@@ -985,7 +988,9 @@ final class NotchService: ObservableObject {
             config: config
         )
         let rows = NotchAgentSupport.rows(tiles, width: width, config: config)
-        return (NotchAgentSupport.contentHeight(rows, config: config), NotchAgentSupport.heightThroughTrend(rows))
+        let remindersHeight = CGFloat(min(3, usage.weeklyReminders.count)) * 116
+        return (NotchAgentSupport.contentHeight(rows, config: config) + remindersHeight,
+                NotchAgentSupport.heightThroughTrend(rows) + remindersHeight)
     }
     var expandedGeometry: NotchGeometry {
         var result = expandedPillActivity != nil && expandedPillActivity != pillDeckPrimaryActivity
@@ -1168,7 +1173,7 @@ final class NotchService: ObservableObject {
                                                              shoulder: NotchCapsuleLayout.side(geometry)))
         if activity == .agents {
             let snapshot = AgentUsageService.shared.snapshot
-            let providers = Set(snapshot.live.map(\.provider)).count
+            let providers = snapshot.activityProviders.count
             let reading = NotchAgentSupport.stripReading(snapshot, readout: .elapsed, display: .remaining, now: Date())
             compact = max(compact, NotchCapsuleLayout.agentCompactSurface(
                 providers: providers, reading: reading, geometry: geometry).width)
@@ -1185,7 +1190,7 @@ final class NotchService: ObservableObject {
             switch activity {
             case .agents:
                 let snapshot = AgentUsageService.shared.snapshot
-                providers = max(1, Set(snapshot.live.map(\.provider)).count)
+                providers = max(1, snapshot.activityProviders.count)
                 reading = NotchAgentSupport.stripReading(snapshot, readout: .elapsed, display: .remaining, now: now)
             case .shortcuts:
                 reading = NotchShortcutsService.shared.primary?.elapsed(at: now)
@@ -1240,7 +1245,7 @@ final class NotchService: ObservableObject {
         let layout = NotchCapsuleLayout.self
         let language = L10n.shared.language
         let download = NotchDownloadService.shared.items.first { $0.active && !$0.completed }
-        let working = Set(AgentUsageService.shared.snapshot.live.map(\.provider)).count
+        let working = AgentUsageService.shared.snapshot.activityProviders.count
         switch activity {
         case .shortcuts:
             return layout.surface(content: layout.width("Shortcuts", font: layout.titleFont)
@@ -2966,6 +2971,14 @@ final class NotchService: ObservableObject {
         defer {
             schedulePointerFollow()
             syncMirrors()
+            if !weeklyReminderNotices.isEmpty, weeklyReminderWork == nil {
+                let work = DispatchWorkItem { [weak self] in
+                    self?.weeklyReminderWork = nil
+                    self?.presentNextWeeklyReminder()
+                }
+                weeklyReminderWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + NotchMotion.departureHidden, execute: work)
+            }
         }
         if !showsDictation && (hiddenUntilHover || (captureControls != nil && captureSelectionInProgress)) {
             finishMusicDeparture()
@@ -4239,6 +4252,8 @@ final class NotchService: ObservableObject {
         heldMusic = nil; awaitsTrackNotice = false
         finishMusicDeparture(); presentedMusic = nil; endDeparture()
         notice = nil; noticeExpanded = false; departingNotice = nil
+        weeklyReminderWork?.cancel(); weeklyReminderWork = nil
+        weeklyReminderNotices.removeAll()
         peeking = false; expanded = false; expandedPillActivity = nil
         pinned = false; showingCall = false; showingSections = false; showingAppPanel = false
         selectedMetric = nil; dragPlaceholder = false; heldDrag = false; openedByHover = false
@@ -4485,7 +4500,8 @@ final class NotchService: ObservableObject {
             // ending, the first read landing, which agents have cards, and
             // which are working, since each one's mark widens the strip.
             AgentUsageService.shared.$snapshot
-                .map { ($0.loaded, $0.live.isEmpty, $0.seen, Set($0.live.map(\.provider))) }
+                .map { ($0.loaded, $0.live.isEmpty && $0.weeklyReminders.isEmpty,
+                        $0.seen, Set($0.activityProviders), $0.weeklyReminders) }
                 .removeDuplicates(by: ==)
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
@@ -4572,9 +4588,37 @@ final class NotchService: ObservableObject {
         case .limitReset(let provider, let limit):
             show(NotchNotice(event: .agents, title: "\(provider.displayName) · \(window(limit))",
                              detail: text.limitRenewed, symbol: "arrow.clockwise", agent: provider))
+        case .weeklyReminder(let reminder):
+            if !weeklyReminderNotices.contains(where: { $0.id == reminder.id }) { weeklyReminderNotices.append(reminder) }
+            presentNextWeeklyReminder()
         case .budgetReached(let spent, _):
             show(NotchNotice(event: .agents, title: text.budgetTitle, detail: AgentFormat.cost(spent),
                              symbol: "dollarsign.circle.fill"))
+        }
+    }
+
+    /// A burst of providers must not replace every reminder with the last one.
+    private func presentNextWeeklyReminder() {
+        let settings = AgentWeeklyReminderSettings.current()
+        guard settings.enabled, settings.general, NotchAgentSupport.isEnabled() else {
+            weeklyReminderNotices.removeAll()
+            return
+        }
+        let accounts = Set(AgentAccountRegistry.enabledAccounts().map(\.id))
+        weeklyReminderNotices.removeAll { reminder in
+            if let id = reminder.accountID, !accounts.contains(id) { return true }
+            return (reminder.window.resetsAt ?? .distantPast) <= Date()
+                || !NotchAgentSupport.providers().contains(reminder.provider)
+        }
+        guard notice == nil, noticeCanPresent, let reminder = weeklyReminderNotices.first else { return }
+        weeklyReminderNotices.removeFirst()
+        let remaining = AgentFormat.percent(reminder.window.remainingFraction)
+        let time = AgentFormat.duration(max(0, (reminder.window.resetsAt ?? Date()).timeIntervalSinceNow),
+                                        locale: L10n.shared.language.formattingLocale(), units: 1)
+        if !show(NotchNotice(event: .agents, title: "\(reminder.provider.displayName) · Use before reset",
+                             detail: "\(remaining) unused · \(time) left", symbol: "clock.badge.exclamationmark",
+                             agent: reminder.provider)) {
+            weeklyReminderNotices.insert(reminder, at: 0)
         }
     }
 

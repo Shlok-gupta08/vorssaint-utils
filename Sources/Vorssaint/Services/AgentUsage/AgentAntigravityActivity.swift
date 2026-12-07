@@ -184,7 +184,7 @@ final class AgentAntigravityActivity {
         }
         guard !windows.isEmpty else { return nil }
         windows.sort { ($0.minutes ?? .max) < ($1.minutes ?? .max) }
-        return AgentLimits(provider: .antigravity, windows: windows, observedAt: observed, source: .account)
+        return AgentLimits(provider: .antigravity, windows: windows, observedAt: observed, source: .account, billing: .subscription)
     }
 
     /// User subscription tier from GetUserStatus.

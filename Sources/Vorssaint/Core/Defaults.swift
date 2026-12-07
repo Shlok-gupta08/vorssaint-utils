@@ -851,6 +851,13 @@ enum DefaultsKey {
     static let notchAgentsPriceUpdates = "notchAgentsPriceUpdates"
     static let notchAgentsAccounts = "notchAgentsAccounts"           // JSON [AgentAccount]
     static let notchAgentsAntigravityQuotaSource = "notchAgentsAntigravityQuotaSource" // automatic | officialCLI | t3AndOfficial | t3Only
+    static let notchAgentsWeeklyReminders = "notchAgentsWeeklyReminders"
+    static let notchAgentsWeeklyPersistent = "notchAgentsWeeklyPersistent"
+    static let notchAgentsWeeklyGeneral = "notchAgentsWeeklyGeneral"
+    static let notchAgentsWeeklyEarlyHours = "notchAgentsWeeklyEarlyHours"
+    static let notchAgentsWeeklyLateHours = "notchAgentsWeeklyLateHours"
+    static let notchAgentsWeeklyEarlyPercent = "notchAgentsWeeklyEarlyPercent"
+    static let notchAgentsWeeklyLatePercent = "notchAgentsWeeklyLatePercent"
     static let notchAgentsShowAccountName = "notchAgentsShowAccountName"
     static let notchAgentsLayoutConfig = "notchAgentsLayoutConfig"   // JSON NotchAgentLayoutConfig
     static let notchRecordingLiveActivity = "notchRecordingLiveActivity"
@@ -1458,6 +1465,13 @@ enum Defaults {
         DefaultsKey.notchAgentsPriceUpdates: true,
         DefaultsKey.notchAgentsAccounts: "",
         DefaultsKey.notchAgentsAntigravityQuotaSource: AgentAntigravityQuotaSource.automatic.rawValue,
+        DefaultsKey.notchAgentsWeeklyReminders: true,
+        DefaultsKey.notchAgentsWeeklyPersistent: true,
+        DefaultsKey.notchAgentsWeeklyGeneral: true,
+        DefaultsKey.notchAgentsWeeklyEarlyHours: 24.0,
+        DefaultsKey.notchAgentsWeeklyLateHours: 12.0,
+        DefaultsKey.notchAgentsWeeklyEarlyPercent: 40.0,
+        DefaultsKey.notchAgentsWeeklyLatePercent: 20.0,
         DefaultsKey.notchAgentsShowAccountName: true,
         DefaultsKey.notchAgentsLayoutConfig: "",
         DefaultsKey.notchRecordingLiveActivity: true,

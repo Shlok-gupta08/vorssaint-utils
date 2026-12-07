@@ -15,6 +15,13 @@ enum AgentUsageEventDeliveryTests {
         static func dailyBudget() -> Double? { budget }
     }
 
+    struct AgentWeeklyReminderSettings {
+        var enabled = true
+        var general = true
+        static var settings = Self()
+        static func current() -> Self { settings }
+    }
+
     final class Events {
         var values: [AgentUsageEvent] = []
         func send(_ event: AgentUsageEvent) { values.append(event) }
@@ -42,6 +49,7 @@ enum AgentUsageEventDeliveryTests {
             NotchAgentSupport.minimum = 10
             NotchAgentSupport.threshold = 0.2
             NotchAgentSupport.budget = 1
+            AgentWeeklyReminderSettings.settings = .init()
         }
         let host = Host()
         let finished = AgentUsageEvent.finished(provider: .claude, duration: 20, cost: 0.5,
@@ -64,6 +72,19 @@ enum AgentUsageEventDeliveryTests {
         drain()
         suite.expect(host.events.values == events,
                      "the current session still delivers completion, warning, renewal and budget events")
+
+        let reminder = AgentWeeklyReminder(id: "test", provider: .claude, accountID: nil, accountLabel: nil,
+                                           window: window, stage: .general)
+        host.events.values.removeAll()
+        host.report(.weeklyReminder(reminder))
+        drain()
+        suite.expect(host.events.values == [.weeklyReminder(reminder)], "weekly reset notices use the normal provider-aware delivery path")
+        host.events.values.removeAll()
+        AgentWeeklyReminderSettings.settings.enabled = false
+        host.report(.weeklyReminder(reminder))
+        drain()
+        suite.expect(host.events.values.isEmpty, "turning weekly reminders off drops queued notices")
+        AgentWeeklyReminderSettings.settings = .init()
 
         host.events.values.removeAll()
         host.report(finished)

@@ -188,7 +188,7 @@ enum AgentCodexServer {
                                                         keys: ("usedPercent", "windowDurationMins", "resetsAt",
                                                                "individualLimit", "remainingPercent")),
               !windows.isEmpty else { return nil }
-        return AgentLimits(provider: .codex, windows: windows, observedAt: observed, source: .account)
+        return AgentLimits(provider: .codex, windows: windows, observedAt: observed, source: .account, billing: .subscription)
     }
 
     static func outcome(_ result: [String: Any]) -> Outcome? {

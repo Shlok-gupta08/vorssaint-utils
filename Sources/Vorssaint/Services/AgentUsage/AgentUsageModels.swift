@@ -97,6 +97,28 @@ struct AgentLimitWindow: Equatable, Identifiable {
     var remainingFraction: Double { 1 - usedFraction }
 }
 
+enum AgentQuotaBilling: String, Equatable {
+    case unknown, subscription, api
+
+    /// Read authentication mode only; never retain API keys or OAuth tokens.
+    static func codexAuthentication(_ data: Data) -> Self {
+        guard data.count <= 1 << 20,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .unknown }
+        if let mode = (json["auth_mode"] as? String)?.lowercased() {
+            if ["apikey", "api_key", "api-key"].contains(mode) { return .api }
+            if mode == "chatgpt" { return .subscription }
+        }
+        if let key = json["OPENAI_API_KEY"] as? String, !key.isEmpty { return .api }
+        return .unknown
+    }
+
+    static func plan(_ name: String?) -> Self {
+        guard let name = name?.lowercased() else { return .unknown }
+        if ["api", "payg", "pay_as_you_go", "pay-as-you-go"].contains(where: name.contains) { return .api }
+        return ["free", "go", "plus", "pro", "team", "business", "enterprise", "edu"].contains(name) ? .subscription : .unknown
+    }
+}
+
 struct AgentLimits: Equatable {
     enum Source: Equatable {
         /// Saved on this Mac by the Claude app, which checks them itself.
@@ -113,6 +135,7 @@ struct AgentLimits: Equatable {
     let source: Source
     var accountID: String? = nil
     var accountLabel: String? = nil
+    var billing: AgentQuotaBilling = .unknown
 }
 
 /// The subscription an account is on, when the agent's local files say.
@@ -142,4 +165,5 @@ enum AgentUsageEvent: Equatable {
     case limitWarning(provider: AgentProvider, window: AgentLimitWindow)
     case limitReset(provider: AgentProvider, window: AgentLimitWindow)
     case budgetReached(spent: Double, budget: Double)
+    case weeklyReminder(AgentWeeklyReminder)
 }

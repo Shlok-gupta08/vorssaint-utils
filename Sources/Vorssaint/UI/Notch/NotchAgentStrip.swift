@@ -18,7 +18,7 @@ struct NotchAgentStrip: View {
 
     private var live: [AgentLiveSession] { usage.snapshot.live }
     private var working: [AgentProvider] {
-        AgentProvider.allCases.filter { provider in live.contains { $0.provider == provider } }
+        usage.snapshot.activityProviders
     }
 
     var body: some View {

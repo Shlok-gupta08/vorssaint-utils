@@ -1349,7 +1349,7 @@ struct NotchPillCompactMark: View {
         case .recording: return NotchSystemRecordingService.shared.isPaused ? .orange : Color(red: 1.0, green: 0.34, blue: 0.32)
         case .shelf: return .cyan
         case .teleprompter: return NotchTeleprompterService.shared.isPaused ? .orange : .cyan
-        case .agents: return usage.snapshot.live.first?.provider.tint ?? .cyan
+        case .agents: return usage.snapshot.activityProviders.first?.tint ?? .cyan
         case .calendar: return .mint
         case .keepAwake: return .yellow
         default: return .white
@@ -1360,9 +1360,7 @@ struct NotchPillCompactMark: View {
         Group {
             if activity == .agents {
                 NotchAgentReadoutTimeline(readout: .elapsed) { now in
-                    let providers = AgentProvider.allCases.filter { provider in
-                        usage.snapshot.live.contains { $0.provider == provider }
-                    }
+                    let providers = usage.snapshot.activityProviders
                     let reading = NotchAgentSupport.stripReading(usage.snapshot, readout: .elapsed,
                                                                  display: .remaining, now: now)
                     Group {
