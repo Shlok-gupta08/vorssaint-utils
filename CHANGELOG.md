@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.5.1] - 2026-12-07
+
+### Fixed
+- Keep Face Unlock's Keychain access tied to the app's signing identity across updates, repair older per-build access policies when authorized, and keep launch-time checks silent.
+- Explain failed Face Unlock authorization in Settings, including when the Mac must be unlocked or the login keychain needs attention.
+- Give floating-pill music, live activities, and alerts their own width budgets, independent of the idle pill's width setting.
+
+### Changed
+- Added **None** for weekly allowance follow-up reminders, while preserving the existing default of 12 hours.
+- Removed Support navigation and the Review Highlights control from Settings.
+
 ## [3.5.0] - 2026-12-03
 
 ### Summary

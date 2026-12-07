@@ -60,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // restore portable settings on a clean reinstall / cross-build migration.
         SettingsBackup.performLaunchMigrationAndAutoBackup()
         // If Convenience Face Unlock is already enabled after a fresh install or
-        // update, authorize Keychain access proactively on the unlocked desktop
+        // update, check Keychain access silently; Settings handles authorization
         // so a hidden "Always Allow" modal can never appear on the lock screen.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
             Task { @MainActor in

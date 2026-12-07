@@ -24,7 +24,7 @@ struct AgentWeeklyReminderSettings: Equatable {
         return Self(enabled: flag(DefaultsKey.notchAgentsWeeklyReminders),
                     persistent: flag(DefaultsKey.notchAgentsWeeklyPersistent),
                     general: flag(DefaultsKey.notchAgentsWeeklyGeneral), earlyHours: earlyHours,
-                    lateHours: number(DefaultsKey.notchAgentsWeeklyLateHours, fallback: 12, range: 1...(earlyHours - 1)),
+                    lateHours: number(DefaultsKey.notchAgentsWeeklyLateHours, fallback: 12, range: 0...(earlyHours - 1)),
                     earlyPercent: earlyPercent,
                     latePercent: number(DefaultsKey.notchAgentsWeeklyLatePercent, fallback: 20, range: 1...earlyPercent))
     }
@@ -96,7 +96,7 @@ struct AgentWeeklyReminders {
                       reset > now, reset.timeIntervalSince(now) <= settings.earlyHours * 3600 else { continue }
                 let remaining = 100 - window.usedPercent
                 let stage: AgentWeeklyReminder.Stage
-                if settings.persistent, reset.timeIntervalSince(now) <= settings.lateHours * 3600,
+                if settings.persistent, settings.lateHours > 0, reset.timeIntervalSince(now) <= settings.lateHours * 3600,
                    remaining > settings.latePercent { stage = .late }
                 else if settings.persistent, remaining >= settings.earlyPercent { stage = .early }
                 else if settings.general, remaining > settings.latePercent { stage = .general }

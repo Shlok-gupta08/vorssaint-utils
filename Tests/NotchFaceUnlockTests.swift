@@ -3,6 +3,7 @@
 
 import CoreGraphics
 import Foundation
+import LocalAuthentication
 import Security
 
 /// Unit tests for convenience Face Unlock math, trigger policy, alignment,
@@ -220,11 +221,107 @@ enum NotchFaceUnlockTests {
                      "blocked or denied Keychain ACL reads classify as interactionRequired without hanging")
         suite.expect(NotchFaceUnlockKeychain.classifyReadStatus(errSecItemNotFound) == .notFound,
                      "missing Keychain entries classify as notFound")
+        var original = DarwinBoolean(true)
+        _ = SecKeychainGetUserInteractionAllowed(&original)
+        defer { _ = SecKeychainSetUserInteractionAllowed(original.boolValue) }
+        _ = SecKeychainSetUserInteractionAllowed(false)
+        let blocked = NotchFaceUnlockKeychain.readPasswordResult { query, _ in
+            let values = query as NSDictionary
+            var legacy = DarwinBoolean(true)
+            _ = SecKeychainGetUserInteractionAllowed(&legacy)
+            suite.expect(!legacy.boolValue && values[kSecUseAuthenticationUI] as? String == kSecUseAuthenticationUIFail as String
+                         && (values[kSecUseAuthenticationContext] as? LAContext)?.interactionNotAllowed == true,
+                         "Face Unlock background reads suppress both legacy and modern Keychain authorization UI")
+            return errSecInteractionNotAllowed
+        }
+        var restored = DarwinBoolean(true)
+        _ = SecKeychainGetUserInteractionAllowed(&restored)
+        suite.expect(blocked == .interactionRequired && !restored.boolValue,
+                     "a silent credential read restores the previous interaction policy instead of enabling prompts globally")
+        let cancelled = NotchFaceUnlockKeychain.readPasswordResult(allowUI: true) { query, _ in
+            let values = query as NSDictionary
+            var legacy = DarwinBoolean(false)
+            _ = SecKeychainGetUserInteractionAllowed(&legacy)
+            suite.expect(legacy.boolValue && values[kSecUseAuthenticationUI] as? String == kSecUseAuthenticationUIAllow as String
+                         && (values[kSecUseAuthenticationContext] as? LAContext)?.interactionNotAllowed == false,
+                         "explicit desktop authorization enables both legacy and modern Keychain prompt paths")
+            return errSecUserCanceled
+        }
+        _ = SecKeychainGetUserInteractionAllowed(&restored)
+        suite.expect(cancelled == .interactionRequired && !restored.boolValue,
+                     "a cancelled desktop prompt restores the background no-prompt policy")
+        var updates = 0, additions = 0
+        let failed = NotchFaceUnlockKeychain.savePassword("fixture-only", update: { _, attributes in
+            updates += 1
+            let values = attributes as NSDictionary
+            suite.expect(values[kSecAttrAccess] != nil && values[kSecValueData] as? Data == Data("fixture-only".utf8),
+                         "credential writes attach an explicit signed-app access policy")
+            return errSecAuthFailed
+        }, add: { _ in additions += 1; return errSecSuccess })
+        suite.expect(!failed && updates == 1 && additions == 0,
+                     "failed authorization never replaces or deletes an existing credential")
+        let created = NotchFaceUnlockKeychain.savePassword("fixture-only", update: { _, _ in errSecItemNotFound }, add: { attributes in
+            additions += 1
+            let values = attributes as NSDictionary
+            suite.expect(values[kSecAttrAccess] != nil && values[kSecAttrAccessible] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String,
+                         "new credentials retain device-only protection with explicit app trust")
+            return errSecSuccess
+        })
+        suite.expect(created && additions == 1, "new-item creation only follows item-not-found, not arbitrary update failures")
+        var authorizationWrites = 0
+        for failure in [NotchFaceUnlockKeychain.ReadResult.interactionRequired, .notFound, .failed(errSecNotAvailable)] {
+            let result = NotchFaceUnlockKeychain.authorizeOnDesktop(
+                hasStablePolicy: { false }, canReadSilently: { false }, read: { failure },
+                save: { _ in authorizationWrites += 1; return true })
+            suite.expect(result == .passwordUnavailable(failure) && result.failureMessage?.isEmpty == false,
+                         "failed desktop authorization returns an actionable result even when no password dialog opens")
+        }
+        suite.expect(authorizationWrites == 0, "a failed credential read never writes or replaces the saved password")
+        let rejectedPolicy = NotchFaceUnlockKeychain.authorizeOnDesktop(
+            hasStablePolicy: { false }, canReadSilently: { false }, read: { .value("fixture-only") }, save: { _ in false })
+        suite.expect(rejectedPolicy == .policyUpdateFailed && rejectedPolicy.failureMessage?.isEmpty == false,
+                     "denied permission migration is reported separately from successful password access")
+        let unverified = NotchFaceUnlockKeychain.authorizeOnDesktop(
+            hasStablePolicy: { false }, canReadSilently: { true }, read: { .value("fixture-only") }, save: { _ in true })
+        suite.expect(unverified == .verificationFailed,
+                     "a successful write alone does not falsely mark Face Unlock ready")
+        var migrated = false
+        let authorized = NotchFaceUnlockKeychain.authorizeOnDesktop(
+            hasStablePolicy: { migrated }, canReadSilently: { migrated }, read: { .value("fixture-only") },
+            save: { _ in migrated = true; return true })
+        suite.expect(authorized == .authorized && authorized.failureMessage == nil,
+                     "successful migration requires both a stable policy and silent password access")
+        if let access = NotchFaceUnlockKeychain.restrictedAccess() {
+            var list: CFArray?
+            _ = SecAccessCopyACLList(access, &list)
+            let acls = list as? [SecACL] ?? []
+            var decryptEntries = 0
+            for acl in acls {
+                let operations = SecACLCopyAuthorizations(acl) as? [String] ?? []
+                suite.expect(!operations.contains(kSecACLAuthorizationPartitionID as String),
+                             "the replacement policy has no per-build partition allowlist")
+                if operations.contains(kSecACLAuthorizationDecrypt as String) {
+                    var apps: CFArray?; var label: CFString?
+                    var prompt = SecKeychainPromptSelector(rawValue: 0)
+                    _ = SecACLCopyContents(acl, &apps, &label, &prompt)
+                    suite.expect((apps as? [SecTrustedApplication])?.count == 1,
+                                 "password decryption trusts exactly this application, never all applications")
+                    decryptEntries += 1
+                }
+            }
+            suite.expect(decryptEntries == 1, "the credential has one explicit application-bound decryption rule")
+        } else { suite.expect(false, "the current application can create a restricted Keychain access policy") }
         let serviceSource = (try? String(
             contentsOfFile: "Sources/Vorssaint/Services/Notch/NotchFaceUnlockService.swift",
             encoding: .utf8)) ?? ""
         suite.expect(serviceSource.contains("readPasswordResult(allowUI: false)"),
                      "lock-screen password injection strictly disables Keychain UI prompts")
+        if let start = serviceSource.range(of: "func ensureKeychainAuthorizedOnLaunchIfNeeded()"),
+           let end = serviceSource.range(of: "func resetFaceData()", range: start.upperBound..<serviceSource.endIndex) {
+            let launch = serviceSource[start.lowerBound..<end.lowerBound]
+            suite.expect(!launch.contains("authorizeKeychainAccessOnDesktop()"),
+                         "relaunch and updates never open an unsolicited password authorization dialog")
+        } else { suite.expect(false, "the Face Unlock launch authorization policy is present") }
         let supportSource = (try? String(
             contentsOfFile: "Sources/Vorssaint/Services/Notch/NotchFaceUnlockSupport.swift",
             encoding: .utf8)) ?? ""

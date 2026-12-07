@@ -31,6 +31,7 @@ final class NotchFaceUnlockService: ObservableObject {
     @Published private(set) var hasStoredPassword = false
     @Published private(set) var keychainAuthorized = false
     @Published private(set) var isAuthorizingKeychain = false
+    @Published private(set) var keychainAuthorizationError = ""
     @Published private(set) var modelAvailable = false
     @Published private(set) var isFillLightActive = false
     @Published private(set) var lastMatchScore: Float = 0
@@ -56,7 +57,6 @@ final class NotchFaceUnlockService: ObservableObject {
     private var scanGeneration = 0
     private var scanStartedOnScreenSaver = false
     private var remainingAutoRetries = 0
-    private var promptedLaunchAuthorization = false
     private var testFillLightWindow: NSWindow?
 
     private init() {
@@ -114,11 +114,13 @@ final class NotchFaceUnlockService: ObservableObject {
     }
 
     func reloadStatus() {
+        guard !isAuthorizingKeychain else { return }
         cameraPermission = AVCaptureDevice.authorizationStatus(for: .video)
         accessibilityGranted = AXIsProcessTrusted()
         modelAvailable = FaceUnlockVisionPipeline.bundledModelURL() != nil
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
-        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.canReadPasswordSilently()
+        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.hasStableAccessPolicy()
+            && NotchFaceUnlockKeychain.canReadPasswordSilently()
         if let profile = NotchFaceUnlockProfile.load() {
             isEnrolled = !profile.embeddings.isEmpty
             pipeline.setEnrolledBank(profile.embeddings)
@@ -157,8 +159,10 @@ final class NotchFaceUnlockService: ObservableObject {
     @discardableResult
     func saveLoginPassword(_ password: String) -> Bool {
         let ok = NotchFaceUnlockKeychain.savePassword(password)
+        keychainAuthorizationError = ok ? "" : "macOS did not save the password. Your existing saved password is unchanged. Unlock your login keychain, then try again."
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
-        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.canReadPasswordSilently()
+        keychainAuthorized = hasStoredPassword && NotchFaceUnlockKeychain.hasStableAccessPolicy()
+            && NotchFaceUnlockKeychain.canReadPasswordSilently()
         // If macOS still requires "Always Allow" for this build, trigger the
         // prompt right now on the unlocked desktop so it never stalls the lock screen.
         if ok, hasStoredPassword, !keychainAuthorized, !Self.isScreenLocked() {
@@ -171,50 +175,45 @@ final class NotchFaceUnlockService: ObservableObject {
     /// unlocked (never on the lock screen) so lock-screen unlocks are guaranteed
     /// non-blocking.
     func authorizeKeychainAccessOnDesktop(completion: ((Bool) -> Void)? = nil) {
+        guard !isAuthorizingKeychain else { return }
+        keychainAuthorizationError = ""
         guard !Self.isScreenLocked() else {
+            keychainAuthorizationError = "Unlock your Mac with its password first, then authorize Face Unlock from Settings. Keychain authorization cannot open on the lock screen."
             completion?(false)
             return
         }
         hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
         guard hasStoredPassword else {
             keychainAuthorized = false
+            keychainAuthorizationError = NotchFaceUnlockKeychain.AuthorizationResult.passwordUnavailable(.notFound).failureMessage ?? ""
             completion?(false)
             return
         }
-        if NotchFaceUnlockKeychain.canReadPasswordSilently() {
+        if NotchFaceUnlockKeychain.hasStableAccessPolicy(), NotchFaceUnlockKeychain.canReadPasswordSilently() {
             keychainAuthorized = true
             completion?(true)
             return
         }
-        guard !isAuthorizingKeychain else { return }
         isAuthorizingKeychain = true
+        NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let authorized = NotchFaceUnlockKeychain.authorizeOnDesktop()
+            let result = NotchFaceUnlockKeychain.authorizeOnDesktop()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isAuthorizingKeychain = false
                 self.hasStoredPassword = NotchFaceUnlockKeychain.hasPassword()
-                self.keychainAuthorized = authorized
-                completion?(authorized)
+                self.keychainAuthorized = result == .authorized
+                self.keychainAuthorizationError = result.failureMessage ?? ""
+                completion?(self.keychainAuthorized)
             }
         }
     }
 
-    /// Called once after app launch on an unlocked desktop so reinstalling or
-    /// updating Vorssaint proactively obtains Keychain access before the user
-    /// ever locks their Mac.
+    /// Launch and updates stay non-interactive. If an older per-build policy
+    /// needs migration, the existing Settings authorization action
+    /// explains and handles the one-time migration on the unlocked desktop.
     func ensureKeychainAuthorizedOnLaunchIfNeeded() {
-        guard !promptedLaunchAuthorization else { return }
         reloadStatus()
-        guard NotchFaceUnlockSupport.isEnabled(),
-              isEnrolled,
-              hasStoredPassword,
-              !keychainAuthorized,
-              !Self.isScreenLocked() else {
-            return
-        }
-        promptedLaunchAuthorization = true
-        authorizeKeychainAccessOnDesktop()
     }
 
     func resetFaceData() {
@@ -222,6 +221,7 @@ final class NotchFaceUnlockService: ObservableObject {
         NotchFaceUnlockProfile.delete()
         NotchFaceUnlockKeychain.deletePassword()
         reloadStatus()
+        keychainAuthorizationError = ""
         testResultText = ""
         enrollmentProgress = 0
     }

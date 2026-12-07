@@ -21,6 +21,7 @@ enum NotchCapsuleTests {
         openContracts(suite)
         targetContracts(suite)
         fitContracts(suite)
+        activityWidthIndependence(suite)
         symbolContracts(suite)
     }
 
@@ -212,14 +213,16 @@ enum NotchCapsuleTests {
         }
         let side = Layout.side(geometry)
                 for (name, size) in strips(geometry) {
-                    suite.expect(size.width >= resting && size.width == size.width.rounded()
+                    let minimum = name == "rest" ? resting : Layout.minimumActivityWidth(geometry)
+                    suite.expect(size.width >= minimum && size.width == size.width.rounded()
                                  && (size.width <= available || size.width == resting)
                                  && size.width <= Layout.Maximum.notification + side * 2 + 1,
                                  "a closed capsule stays between the bare capsule, its kind's limit and the bar's room: \(name), room \(String(describing: room))")
                 }
                 let room = geometry.compactSideRoom ?? 0
                 suite.expect(available <= geometry.screen.width - 24
-                             && available <= geometry.cameraWidth + 2 * (room.isFinite ? max(0, room) : 0) + 0.001,
+                             && (geometry.compactSideRoom == nil || !room.isFinite
+                                 || available <= geometry.cameraWidth + 2 * max(0, room) + 0.001),
                              "the capsule only widens into the menu bar's free room")
             }
         }
@@ -455,13 +458,37 @@ enum NotchCapsuleTests {
                         suite.expect(geometry.headerTopInset == 12,
                                      "the open capsule keeps its header clear of its corners at any fit")
                         for (name, size) in strips(geometry) {
-                            suite.expect(size.width >= resting.width && size.width <= max(resting.width, Layout.availableWidth(geometry))
+                            let minimum = name == "rest" ? resting.width : Layout.minimumActivityWidth(geometry)
+                            suite.expect(size.width >= minimum && size.width <= max(resting.width, Layout.availableWidth(geometry))
                                          && size.height == geometry.stripHeight,
                                          "a fitted \(name) strip stays between the capsule at rest and the room the bar leaves")
                         }
                     }
                 }
             }
+        }
+    }
+
+    private static func activityWidthIndependence(_ suite: TestSuite) {
+        for measured in [false, true] {
+            var reference: [String: CGSize] = [:]
+            var idleWidths = Set<CGFloat>()
+            for fit in [-40.0, 0, 40, 80] {
+                var geometry = NotchGeometry(screen: screen, safeAreaTop: 0, cameraWidth: 0,
+                    menuBarHeight: 24, silhouette: .capsule, capsuleFit: .init(width: fit, height: 0, drop: 0))
+                // The same physical free span measured from each idle island's edges.
+                geometry.compactSideRoom = measured ? max(0, (500 - geometry.cameraWidth) / 2) : nil
+                idleWidths.insert(geometry.restingSize(showsContent: false).width)
+                let active = strips(geometry).filter { $0.0 != "rest" }
+                for (name, size) in active {
+                    if let before = reference[name] {
+                        suite.expect(size == before, "idle width never changes \(name) content size, measured room: \(measured)")
+                    } else { reference[name] = size }
+                }
+                suite.expect(Layout.musicSurface(title: String(repeating: "Long song title ", count: 10), geometry: geometry).width >= 260,
+                             "long music titles retain their independent default budget with a small idle pill")
+            }
+            suite.expect(idleWidths.count > 1, "idle width remains customizable independently of active content")
         }
     }
 

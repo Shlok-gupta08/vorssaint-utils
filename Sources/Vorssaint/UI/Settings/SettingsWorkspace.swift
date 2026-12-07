@@ -384,7 +384,6 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
             return [
                 .init(id: "about", title: s.tabAbout, icon: "info.circle", destination: .init(.about)),
                 .init(id: "releaseNotes", title: s.tabReleaseNotes, icon: "sparkles", destination: .init(.releaseNotes)),
-                .init(id: "support", title: s.tabSupport, icon: "heart.fill", destination: .init(.support)),
             ]
         }
     }
@@ -451,7 +450,7 @@ enum SettingsWorkspace: String, CaseIterable, Identifiable {
             return .appsSystem
         case .advanced:
             return .general
-        case .about, .releaseNotes, .support:
+        case .about, .releaseNotes:
             return .about
         }
     }

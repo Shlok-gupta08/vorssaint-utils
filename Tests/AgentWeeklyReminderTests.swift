@@ -87,6 +87,17 @@ enum AgentWeeklyReminderTests {
                      "custom time and percentage boundaries are applied")
         suite.expect(fresh(reading(31, hours: 6), settings: custom).pending.first?.stage == .late,
                      "custom follow-up thresholds are applied")
+        var oneReminder = AgentWeeklyReminders()
+        var noFollowUp = AgentWeeklyReminderSettings()
+        noFollowUp.lateHours = 0
+        let initial = update(&oneReminder, weekly, settings: noFollowUp).pending[0]
+        oneReminder.acknowledge(initial)
+        suite.expect(update(&oneReminder, weekly, settings: noFollowUp, at: now.addingTimeInterval(18 * 3600)).pending.isEmpty,
+                     "None disables the later reminder after acknowledging the first alert")
+        suite.expect(fresh(reading(60, hours: 6), settings: noFollowUp).pending.first?.stage == .early,
+                     "None still permits the initial alert when the app first sees an imminent reset")
+        suite.expect(fresh(reading(30, hours: 6), settings: noFollowUp).notifications.count == 1,
+                     "None preserves general notifications for allowances below the early threshold")
         custom.enabled = false
         suite.expect(fresh(reading(90), settings: custom).pending.isEmpty, "master toggle clears persistent reminders")
         custom = .init(); custom.persistent = false
@@ -120,6 +131,9 @@ enum AgentWeeklyReminderTests {
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         suite.expect(AgentWeeklyReminderSettings.current(in: defaults) == .init(), "requested defaults are enabled on a fresh installation")
+        defaults.set(0, forKey: DefaultsKey.notchAgentsWeeklyLateHours)
+        suite.expect(AgentWeeklyReminderSettings.current(in: defaults).lateHours == 0,
+                     "None persists as a zero follow-up duration across relaunch")
         defaults.set(Double.nan, forKey: DefaultsKey.notchAgentsWeeklyEarlyHours)
         defaults.set(200, forKey: DefaultsKey.notchAgentsWeeklyLateHours)
         defaults.set(-20, forKey: DefaultsKey.notchAgentsWeeklyEarlyPercent)
