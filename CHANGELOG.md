@@ -7,8 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [3.5.2] - 2026-12-07
 
 ### Fixed
-- Store Face Unlock's login password in a dedicated per-app Keychain (`face-unlock.keychain-db`, device-bound and restricted to Vorssaint's bundle ID and signing certificate) instead of `login.keychain-db`, eliminating recurring per-update Keychain prompts and login-keychain password dialogs.
-- Automatically migrate readable legacy `login.keychain-db` Face Unlock credentials silently into the dedicated Keychain, and allow re-saving the Mac login password directly with zero Keychain prompts.
+- Keep Face Unlock usable when the saved password is readable, without requiring older Keychain permissions to be rewritten.
+- Copy readable legacy credentials into a dedicated app Keychain protected by a random secret stored in macOS Keychain; retain the original credential during migration.
+- Keep background access silent and offer explicit authorization when macOS requires access approval. Never derive credential encryption keys from hardware identifiers or local salt files.
 
 ## [3.5.1] - 2026-12-07
 

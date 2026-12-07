@@ -5,7 +5,6 @@ import CoreGraphics
 import CryptoKit
 import Darwin
 import Foundation
-import IOKit
 import LocalAuthentication
 import Security
 
@@ -564,17 +563,14 @@ struct NotchFaceUnlockProfile: Codable, Equatable {
 /// Face Unlock. Never synced to iCloud Keychain (`ThisDeviceOnly`).
 ///
 /// Storage design:
-/// - Uses a dedicated per-app Keychain (`face-unlock.keychain-db` in Application
-///   Support, `0600` perms, not in the user's Keychain search list) unlocked with
-///   a device-bound key (`IOPlatformUUID` + per-install salt) and protected by an
-///   explicit `SecTrustedApplication` ACL (`identifier` + signing certificate).
-/// - Unlike `login.keychain-db` (where macOS enforces a per-build `cdhash:`
-///   partition on self-signed apps and re-prompts after every update), a dedicated
-///   app Keychain verifies the app's bundle ID + signing certificate across builds,
-///   so signed updates keep silent access with zero Keychain prompts while other
-///   apps or tampered binaries are denied (`errSecAuthFailed`).
-/// - Existing `login.keychain-db` items migrate silently into `face-unlock.keychain-db`
-///   the first time they are read, with no login-Keychain ACL rewrite prompt.
+/// - The dedicated app Keychain uses a cryptographically random unlock secret
+///   protected by the user's default Keychain, never derived from machine IDs or
+///   files. Both credentials restrict access to this application's signed identity.
+/// - Background reads never prompt. Explicit Settings authorization can request
+///   normal Keychain access; no existing login-Keychain ACL is rewritten.
+/// - Readable legacy credentials are copied without deleting the original.
+///   macOS remains the authority for access; future zero-prompt access cannot be
+///   guaranteed for self-signed distribution identities.
 ///
 /// Safety invariant: lock-screen reads ALWAYS disable legacy macOS Keychain UI
 /// (`SecKeychainSetUserInteractionAllowed(false)`) AND `LAContext.interactionNotAllowed`
@@ -600,9 +596,9 @@ enum NotchFaceUnlockKeychain {
             case .passwordUnavailable(.notFound):
                 return "No saved login password was found. Save your Mac login password in Re-enroll / Password…"
             case .passwordUnavailable(.failed(let status)):
-                return "macOS could not read the older login Keychain entry (error \(status)). Re-enter your Mac login password in Re-enroll / Password… to save it in Vorssaint's update-safe Keychain with no Keychain prompt."
+                return "macOS could not read the saved Keychain credential (error \(status)). Re-enter your Mac login password in Re-enroll / Password… to save it in Vorssaint's local Keychain."
             case .passwordUnavailable:
-                return "macOS did not grant access to the older login Keychain entry. You don't need that login Keychain password—re-enter your Mac login password in Re-enroll / Password… to save it directly with no Keychain prompt."
+                return "macOS did not grant access to the saved Keychain credential. Unlock your login Keychain and retry Authorize, or open Re-enroll / Password… to save your Mac login password again. Your face enrollment is retained."
             case .policyUpdateFailed:
                 return "Could not save your password to Vorssaint's local Keychain. Your existing saved password is unchanged—re-enter your Mac login password in Re-enroll / Password… to retry."
             case .verificationFailed:
@@ -667,10 +663,6 @@ enum NotchFaceUnlockKeychain {
         directory.appendingPathComponent("face-unlock.keychain-db", isDirectory: false)
     }
 
-    private static func saltURL(in directory: URL) -> URL {
-        directory.appendingPathComponent("face-unlock.salt", isDirectory: false)
-    }
-
     static func classifyReadStatus(_ status: OSStatus) -> ReadResult {
         switch status {
         case errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled:
@@ -683,7 +675,7 @@ enum NotchFaceUnlockKeychain {
     }
 
     /// A single trusted app, matched by its designated requirement (identifier
-    /// and signer), so signed updates keep silent access without per-build prompts.
+    /// and signer). macOS still decides whether access requires approval.
     static func restrictedAccess() -> SecAccess? {
         var trusted: SecTrustedApplication?
         guard SecTrustedApplicationCreateFromPath(nil, &trusted) == errSecSuccess, let trusted else { return nil }
@@ -692,55 +684,71 @@ enum NotchFaceUnlockKeychain {
         return access
     }
 
-    private static func hardwareUUID() -> String {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
-        guard service != 0 else { return Host.current().localizedName ?? "local-mac" }
-        defer { IOObjectRelease(service) }
-        if let prop = IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
-           !prop.isEmpty {
-            return prop
+    /// Keep the database's random master secret under OS Keychain protection.
+    /// Application Support contents and hardware identifiers are not secret.
+    static func loadOrCreateStorageKey(
+        directory: URL, createIfMissing: Bool, allowUI: Bool = false,
+        copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching,
+        add: (CFDictionary) -> OSStatus = { SecItemAdd($0, nil) }
+    ) -> String? {
+        let context = LAContext()
+        context.interactionNotAllowed = !allowUI
+        let location = SHA256.hash(data: Data(directory.standardizedFileURL.path.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service + ".storage-key",
+            kSecAttrAccount: account + ":" + location,
+            kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne,
+            kSecUseAuthenticationContext: context,
+            kSecUseAuthenticationUI: allowUI ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail,
+        ]
+        func read() -> (OSStatus, Data?) {
+            var result: CFTypeRef?
+            let status = copyMatching(query as CFDictionary, &result)
+            return (status, result as? Data)
         }
-        return Host.current().localizedName ?? "local-mac"
-    }
-
-    private static func loadOrCreateSaltHex(in directory: URL, createIfMissing: Bool) -> String? {
-        let fm = FileManager.default
-        let url = saltURL(in: directory)
-        if let existing = try? Data(contentsOf: url), existing.count >= 16 {
-            return existing.map { String(format: "%02x", $0) }.joined()
+        let (status, existing) = read()
+        if status == errSecSuccess {
+            guard let existing, existing.count == 32 else { return nil }
+            return existing.base64EncodedString()
         }
-        guard createIfMissing else { return nil }
-        if !fm.fileExists(atPath: directory.path) {
-            try? fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        }
+        // Denied access is never treated as a missing key: don't replace a key
+        // needed to decrypt an existing credential, or weaken its access policy.
+        guard status == errSecItemNotFound, createIfMissing,
+              let access = restrictedAccess() else { return nil }
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
-        let data = Data(bytes)
-        do {
-            try data.write(to: url, options: .atomic)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            return data.map { String(format: "%02x", $0) }.joined()
-        } catch {
-            return nil
+        let key = Data(bytes)
+        let item: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service + ".storage-key",
+            kSecAttrAccount: account + ":" + location,
+            kSecValueData: key, kSecAttrAccess: access,
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let added = add(item as CFDictionary)
+        if added == errSecSuccess { return key.base64EncodedString() }
+        if added == errSecDuplicateItem {
+            let (retryStatus, winner) = read()
+            if retryStatus == errSecSuccess, let winner, winner.count == 32 {
+                return winner.base64EncodedString()
+            }
         }
-    }
-
-    private static func derivedKeychainPassword(in directory: URL, createSaltIfMissing: Bool) -> String? {
-        guard let saltHex = loadOrCreateSaltHex(in: directory, createIfMissing: createSaltIfMissing) else { return nil }
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.vorssaint.utils"
-        let material = "\(hardwareUUID()):\(bundleID):\(account):\(saltHex)"
-        let digest = SHA256.hash(data: Data(material.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return nil
     }
 
     /// Opens (and optionally creates) Vorssaint's private Face Unlock Keychain
-    /// without adding it to the user's Keychain search list or showing any UI.
-    private static func openAppKeychainLocked(createIfMissing: Bool, directory: URL) -> SecKeychain? {
+    /// using its OS-protected random master secret. Only explicit desktop
+    /// authorization may permit a prompt while accessing that secret.
+    private static func openAppKeychainLocked(createIfMissing: Bool, directory: URL,
+                                               allowUI: Bool = false, keychainPassword: String? = nil) -> SecKeychain? {
         let fm = FileManager.default
         let kcURL = appKeychainURL(in: directory)
         let exists = fm.fileExists(atPath: kcURL.path)
         guard exists || createIfMissing else { return nil }
-        guard let kcPassword = derivedKeychainPassword(in: directory, createSaltIfMissing: createIfMissing) else { return nil }
+        guard let kcPassword = keychainPassword ?? loadOrCreateStorageKey(
+            directory: directory, createIfMissing: createIfMissing, allowUI: allowUI) else { return nil }
         let passBytes = Array(kcPassword.utf8)
         var kc: SecKeychain?
         let status: OSStatus
@@ -773,14 +781,14 @@ enum NotchFaceUnlockKeychain {
     }
 
     /// Saves the login password to Vorssaint's dedicated update-safe Keychain
-    /// (`face-unlock.keychain-db`) with zero macOS login-Keychain prompts.
+    /// (`face-unlock.keychain-db`). Saving never rewrites an old item's ACL.
     @discardableResult
     static func savePassword(_ password: String,
-                             directory: URL = defaultStoreDirectory) -> Bool {
+                             directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> Bool {
         guard let data = password.data(using: .utf8), !data.isEmpty,
               let access = restrictedAccess() else { return false }
         let saved = performRead(allowUI: false) {
-            guard let kc = openAppKeychainLocked(createIfMissing: true, directory: directory) else {
+            guard let kc = openAppKeychainLocked(createIfMissing: true, directory: directory, keychainPassword: keychainPassword) else {
                 return errSecNotAvailable
             }
             let match: [CFString: Any] = [
@@ -808,13 +816,6 @@ enum NotchFaceUnlockKeychain {
             }
             return status
         } == errSecSuccess
-        if saved {
-            // Best-effort silent cleanup of any legacy login.keychain-db item once
-            // the dedicated Keychain holds the verified password. Never prompts.
-            if directory == defaultStoreDirectory {
-                deleteLegacyLoginKeychainItemSilently()
-            }
-        }
         return saved
     }
 
@@ -847,14 +848,14 @@ enum NotchFaceUnlockKeychain {
         } == errSecSuccess
     }
 
-    private static func readFromAppKeychain(directory: URL) -> ReadResult {
+    private static func readFromAppKeychain(directory: URL, allowUI: Bool, keychainPassword: String?) -> ReadResult {
         var result: CFTypeRef?
-        let status = performRead(allowUI: false) {
-            guard let kc = openAppKeychainLocked(createIfMissing: false, directory: directory) else {
-                return errSecItemNotFound
+        let status = performRead(allowUI: allowUI) {
+            guard let kc = openAppKeychainLocked(createIfMissing: false, directory: directory, allowUI: allowUI, keychainPassword: keychainPassword) else {
+                return FileManager.default.fileExists(atPath: appKeychainURL(in: directory).path) ? errSecInteractionNotAllowed : errSecItemNotFound
             }
             let context = LAContext()
-            context.interactionNotAllowed = true
+            context.interactionNotAllowed = !allowUI
             let query: [CFString: Any] = [
                 kSecClass: kSecClassGenericPassword,
                 kSecUseKeychain: kc,
@@ -864,7 +865,7 @@ enum NotchFaceUnlockKeychain {
                 kSecReturnData: true,
                 kSecMatchLimit: kSecMatchLimitOne,
                 kSecUseAuthenticationContext: context,
-                kSecUseAuthenticationUI: kSecUseAuthenticationUIFail,
+                kSecUseAuthenticationUI: allowUI ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail,
             ]
             return SecItemCopyMatching(query as CFDictionary, &result)
         }
@@ -901,19 +902,21 @@ enum NotchFaceUnlockKeychain {
 
     /// Reads the stored login password. Checks Vorssaint's dedicated update-safe
     /// Keychain first; if only a legacy `login.keychain-db` item exists and can be
-    /// read, migrates it silently into the dedicated Keychain with zero extra prompts.
+    /// read, migrates it silently into the dedicated Keychain without rewriting the legacy item's permissions.
     static func readPasswordResult(allowUI: Bool = false,
-                                   directory: URL = defaultStoreDirectory) -> ReadResult {
-        let appResult = readFromAppKeychain(directory: directory)
+                                   directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> ReadResult {
+        let appResult = readFromAppKeychain(directory: directory, allowUI: allowUI, keychainPassword: keychainPassword)
         if case .value = appResult {
             return appResult
         }
-        // Only fall back to legacy login.keychain-db for the real app store directory.
-        guard directory == defaultStoreDirectory else { return appResult }
+        // Once a dedicated store exists it is authoritative. Never inject a
+        // stale legacy password when access to the current store is denied.
+        guard directory == defaultStoreDirectory,
+              !FileManager.default.fileExists(atPath: appKeychainURL(in: directory).path) else { return appResult }
         let legacyResult = readFromLegacyLoginKeychain(allowUI: allowUI)
         if case .value(let password) = legacyResult {
             // Silently migrate readable legacy item into the dedicated Keychain
-            // so future updates never prompt again.
+            // without changing or deleting its legacy access rule.
             _ = savePassword(password, directory: directory)
             return .value(password)
         }
@@ -930,8 +933,8 @@ enum NotchFaceUnlockKeychain {
     }
 
     /// Silent non-interactive read only — safe to call during lock-screen unlock.
-    static func readPassword(directory: URL = defaultStoreDirectory) -> String? {
-        if case .value(let password) = readPasswordResult(allowUI: false, directory: directory) {
+    static func readPassword(directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> String? {
+        if case .value(let password) = readPasswordResult(allowUI: false, directory: directory, keychainPassword: keychainPassword) {
             return password
         }
         return nil
@@ -939,20 +942,20 @@ enum NotchFaceUnlockKeychain {
 
     /// Fast, strictly non-interactive probe confirming this signed binary can
     /// read the stored password without macOS popping up an ACL prompt.
-    static func canReadPasswordSilently(directory: URL = defaultStoreDirectory) -> Bool {
-        if case .value(let password) = readPasswordResult(allowUI: false, directory: directory) {
+    static func canReadPasswordSilently(directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> Bool {
+        if case .value(let password) = readPasswordResult(allowUI: false, directory: directory, keychainPassword: keychainPassword) {
             return !password.isEmpty
         }
         return false
     }
 
-    /// Explicit Settings action for legacy `login.keychain-db` items that could not
-    /// be read silently yet. Never modifies `login.keychain-db` ACLs; once read,
-    /// saves straight into Vorssaint's dedicated app Keychain with no second prompt.
+    /// Explicit Settings action for access to the current store or legacy items.
+    /// Never modifies existing login-Keychain ACLs. Background and lock-screen
+    /// callers always use silent reads instead.
     @discardableResult
     static func authorizeOnDesktop(
         canReadSilently: () -> Bool = { canReadPasswordSilently() },
-        read: () -> ReadResult = { readFromLegacyLoginKeychain(allowUI: true) },
+        read: () -> ReadResult = { readPasswordResult(allowUI: true) },
         save: (String) -> Bool = { savePassword($0) }
     ) -> AuthorizationResult {
         if canReadSilently() { return .authorized }
@@ -963,9 +966,9 @@ enum NotchFaceUnlockKeychain {
         return .authorized
     }
 
-    static func hasPassword(directory: URL = defaultStoreDirectory) -> Bool {
+    static func hasPassword(directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) -> Bool {
         let inAppKeychain = performRead(allowUI: false) {
-            guard let kc = openAppKeychainLocked(createIfMissing: false, directory: directory) else {
+            guard let kc = openAppKeychainLocked(createIfMissing: false, directory: directory, keychainPassword: keychainPassword) else {
                 return errSecItemNotFound
             }
             let query: [CFString: Any] = [
@@ -980,7 +983,10 @@ enum NotchFaceUnlockKeychain {
             ]
             return SecItemCopyMatching(query as CFDictionary, nil)
         } == errSecSuccess
-        if inAppKeychain { return true }
+        // Metadata must still advertise an existing store when its protected
+        // master key needs approval, so Settings offers Authorize instead of
+        // misleadingly claiming that no password was saved.
+        if inAppKeychain || FileManager.default.fileExists(atPath: appKeychainURL(in: directory).path) { return true }
         guard directory == defaultStoreDirectory else { return false }
         let legacyQuery: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
@@ -993,9 +999,9 @@ enum NotchFaceUnlockKeychain {
         return performRead(allowUI: false) { SecItemCopyMatching(legacyQuery as CFDictionary, nil) } == errSecSuccess
     }
 
-    static func deletePassword(directory: URL = defaultStoreDirectory) {
+    static func deletePassword(directory: URL = defaultStoreDirectory, keychainPassword: String? = nil) {
         _ = performRead(allowUI: false) {
-            if let kc = openAppKeychainLocked(createIfMissing: false, directory: directory) {
+            if let kc = openAppKeychainLocked(createIfMissing: false, directory: directory, keychainPassword: keychainPassword) {
                 let query: [CFString: Any] = [
                     kSecClass: kSecClassGenericPassword,
                     kSecUseKeychain: kc,
@@ -1010,7 +1016,6 @@ enum NotchFaceUnlockKeychain {
         }
         let fm = FileManager.default
         try? fm.removeItem(at: appKeychainURL(in: directory))
-        try? fm.removeItem(at: saltURL(in: directory))
         if directory == defaultStoreDirectory {
             deleteLegacyLoginKeychainItemSilently()
         }
