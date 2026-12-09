@@ -338,6 +338,8 @@ if (( TEST )); then
         Sources/Vorssaint/Services/AgentUsage/AgentCompressedLogReader.swift
         Sources/Vorssaint/Services/Notch/NotchGestureSupport.swift
         Sources/Vorssaint/Services/Notch/NotchSectionPaging.swift
+        Sources/Vorssaint/UI/Notch/NotchLevelSlider.swift
+        Sources/Vorssaint/Services/LevelScrollInput.swift
         Sources/Vorssaint/Services/Notch/NotchSliderEditing.swift
         Sources/Vorssaint/Services/Notch/NotchNotificationSupport.swift
         Sources/Vorssaint/Services/Notch/NotchNotificationReaderCore.swift

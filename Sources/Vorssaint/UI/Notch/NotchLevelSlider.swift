@@ -22,6 +22,7 @@ struct NotchLevelSlider: NSViewRepresentable {
     var marker: Double?
     var valueLabel: String?
     var onEditingChanged: ((Bool) -> Void)?
+    var scrollEnabled = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -45,6 +46,8 @@ struct NotchLevelSlider: NSViewRepresentable {
         slider.target = context.coordinator
         slider.action = #selector(Coordinator.changed(_:))
         slider.setAccessibilityLabel(label)
+        context.coordinator.configureScroll(slider)
+        LevelScrollInput.register(context.coordinator.scrollTarget)
         return slider
     }
 
@@ -65,11 +68,33 @@ struct NotchLevelSlider: NSViewRepresentable {
         slider.setAccessibilityValueDescription(
             valueLabel ?? "\(Int((span > 0 ? (bounded - lower) / span * 100 : 0).rounded()))%")
         slider.setAccessibilityLabel(label)
+        context.coordinator.configureScroll(slider)
+    }
+
+    static func dismantleNSView(_ slider: NSSlider, coordinator: Coordinator) {
+        LevelScrollInput.unregister(coordinator.scrollTarget)
     }
 
     final class Coordinator: NSObject {
         var parent: NotchLevelSlider
         private var editing = NotchSliderEditing()
+        let scrollTarget = LevelScrollTarget()
+        func configureScroll(_ slider: NSSlider) {
+            scrollTarget.view = slider
+            scrollTarget.enabled = parent.scrollEnabled && slider.isEnabled
+            scrollTarget.range = parent.range
+            scrollTarget.roundedTrack = true
+            scrollTarget.hitBounds = { view in
+                guard let slider = view as? NSSlider, let cell = slider.cell as? NSSliderCell else { return .zero }
+                return cell.barRect(flipped: slider.isFlipped)
+            }
+            scrollTarget.read = { [weak self] in self?.parent.value ?? .nan }
+            scrollTarget.write = { [weak self, weak slider] value in
+                guard let self, let slider else { return }
+                slider.doubleValue = value
+                self.changed(slider)
+            }
+        }
         init(_ parent: NotchLevelSlider) { self.parent = parent }
         func trackingChanged(_ value: Bool) {
             editing.trackingChanged(value, onEditingChanged: parent.onEditingChanged)

@@ -1813,7 +1813,7 @@ enum SwitcherModelFeatureTests {
         // decision above is made consciously, never by omission.
         let releasePlist = NSDictionary(contentsOfFile: "Resources/Info.plist")
         let plistVersion = (releasePlist?["CFBundleShortVersionString"] as? String) ?? ""
-        suite.expect(plistVersion == "3.5.2" && !SupportUpdateIntroInfo.shouldShow(appVersion: plistVersion, lastSeenVersion: nil),
+        suite.expect(plistVersion == "3.5.3" && !SupportUpdateIntroInfo.shouldShow(appVersion: plistVersion, lastSeenVersion: nil),
                "the patch release does not reintroduce the retired-series support prompt")
         let plistBuild = (releasePlist?["CFBundleVersion"] as? String) ?? ""
         suite.expect(plistBuild == "100",
