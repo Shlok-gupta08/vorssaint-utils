@@ -30,30 +30,48 @@ struct LevelScrollDelta {
 
 /// Reuses the app's existing local scroll dispatch. Regions are weakly held;
 /// there is no additional event tap, monitor, timer or background polling.
+final class LevelScrollTarget: NSObject {
+    weak var view: NSView?
+    var read: () -> Double = { 0 }
+    var write: (Double) -> Void = { _ in }
+    var range: ClosedRange<Double> = 0...1
+    var enabled = true
+    var roundedTrack = false
+    var hitBounds: (NSView) -> CGRect = { $0.bounds }
+    var onEditingChanged: ((Bool) -> Void)?
+    var delta = LevelScrollDelta()
+}
+
 enum LevelScrollInput {
-    private static let regions = NSHashTable<LevelScrollRegion>.weakObjects()
-    static func register(_ region: LevelScrollRegion) { regions.add(region) }
-    static func unregister(_ region: LevelScrollRegion) { regions.remove(region) }
+    private static let targets = NSHashTable<LevelScrollTarget>.weakObjects()
+    static func register(_ target: LevelScrollTarget) { targets.add(target) }
+    static func unregister(_ target: LevelScrollTarget) { targets.remove(target) }
 
     static func handle(_ event: NSEvent) -> Bool {
         guard event.type == .scrollWheel, let window = event.window,
               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
         return handle(event, in: window, at: event.locationInWindow)
     }
-    /// The explicit window/point overload also exercises routing in owned test windows.
     static func handle(_ event: NSEvent, in window: NSWindow, at point: CGPoint) -> Bool {
         guard window.isVisible else { return false }
-        for region in regions.allObjects where region.window === window && region.enabled && !region.isHiddenOrHasHiddenAncestor {
-            guard !region.visibleRect.isEmpty,
-                  region.convert(region.visibleRect, to: nil).contains(point) else { continue }
-            if let next = region.delta.next(value: region.read(), range: region.range,
+        for target in targets.allObjects where target.enabled {
+            guard let view = target.view, view.window === window, !view.isHiddenOrHasHiddenAncestor,
+                  (view as? NSControl)?.isEnabled != false else { continue }
+            let local = view.convert(point, from: nil)
+            let track = target.hitBounds(view)
+            guard track.intersection(view.visibleRect).contains(local) else { continue }
+            if target.roundedTrack {
+                let radius = min(track.width, track.height) / 2
+                guard NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).contains(local) else { continue }
+            }
+            if let next = target.delta.next(value: target.read(), range: target.range,
                 x: Double(event.scrollingDeltaX), y: Double(event.scrollingDeltaY),
                 precise: event.hasPreciseScrollingDeltas, inverted: event.isDirectionInvertedFromDevice,
                 timestamp: event.timestamp, began: event.phase.contains(.began),
                 ended: !event.phase.intersection([.ended, .cancelled]).isEmpty, momentum: !event.momentumPhase.isEmpty) {
-                region.onEditingChanged?(true)
-                region.write(next)
-                region.onEditingChanged?(false)
+                target.onEditingChanged?(true)
+                target.write(next)
+                target.onEditingChanged?(false)
             }
             return true
         }
@@ -61,20 +79,15 @@ enum LevelScrollInput {
     }
 }
 
+/// Custom SwiftUI controls use a region constrained to their exact layout size.
+/// Native island sliders register their actual NSSliderCell track instead.
 final class LevelScrollRegion: NSView {
-    var read: () -> Double = { 0 }
-    var write: (Double) -> Void = { _ in }
-    var range: ClosedRange<Double> = 0...1
-    var enabled = true
-    var onEditingChanged: ((Bool) -> Void)?
-    var delta = LevelScrollDelta()
+    let target = LevelScrollTarget()
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { LevelScrollInput.register(self) }
-        else { LevelScrollInput.unregister(self); delta = LevelScrollDelta() }
+        if window != nil { target.view = self; LevelScrollInput.register(target) }
+        else { LevelScrollInput.unregister(target); target.delta = LevelScrollDelta() }
     }
-    // The background only identifies a scroll region. Native clicks and drags
-    // continue to hit the existing slider, including its accessibility control.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -84,16 +97,24 @@ private struct LevelScrollRegionView: NSViewRepresentable {
     let enabled: Bool
     let onEditingChanged: ((Bool) -> Void)?
     func makeNSView(context: Context) -> LevelScrollRegion { LevelScrollRegion() }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LevelScrollRegion, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
     func updateNSView(_ view: LevelScrollRegion, context: Context) {
-        view.read = { value }; view.write = { value = $0 }
-        view.range = range; view.enabled = enabled && context.environment.isEnabled
-        view.onEditingChanged = onEditingChanged
+        view.target.read = { value }; view.target.write = { value = $0 }
+        view.target.range = range; view.target.enabled = enabled && context.environment.isEnabled
+        view.target.onEditingChanged = onEditingChanged
     }
 }
 
 extension View {
     func scrollAdjustableLevel(value: Binding<Double>, in range: ClosedRange<Double> = 0...1,
                                enabled: Bool = true, onEditingChanged: ((Bool) -> Void)? = nil) -> some View {
-        background(LevelScrollRegionView(value: value, range: range, enabled: enabled, onEditingChanged: onEditingChanged))
+        background {
+            GeometryReader { geometry in
+                LevelScrollRegionView(value: value, range: range, enabled: enabled, onEditingChanged: onEditingChanged)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+        }
     }
 }

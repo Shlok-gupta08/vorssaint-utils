@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [3.5.3] - 2026-12-09
 
 ### Fixed
+- Limit scroll adjustment to the slider track; scrolling over labels, padding or the surrounding card leaves levels unchanged.
 - Adjust Dynamic Island volume, display brightness, keyboard lighting and mixer faders by scrolling over the slider; support fine trackpad input without momentum overshoot.
 
 ## [3.5.2] - 2026-12-07
