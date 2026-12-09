@@ -477,7 +477,7 @@ struct NotchMusicTimeline: View {
                                     service.seek(to: scrubPosition, in: scrubTrack, context: scrubContext)
                                     pendingSeek = UUID()
                                 }
-                            })
+                            }, scrollEnabled: false)
                             .frame(height: 10)
                             .disabled(service.commandPending)
                     } else {

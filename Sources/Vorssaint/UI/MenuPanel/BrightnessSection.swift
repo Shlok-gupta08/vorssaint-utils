@@ -139,6 +139,7 @@ struct BrightnessSection: View {
             }
             if display.isActive, display.method != nil {
                 Slider(value: brightnessBinding(display), in: 0...1)
+                    .scrollAdjustableLevel(value: brightnessBinding(display))
                     .controlSize(.small)
                     .disabled(service.isDisplayPending(display.id))
                     .accessibilityLabel(display.name)
@@ -167,6 +168,7 @@ struct BrightnessSection: View {
             }
             Slider(value: keyboardLightBinding, in: 0...1,
                    onEditingChanged: service.keyboardLightDragChanged)
+                .scrollAdjustableLevel(value: keyboardLightBinding, onEditingChanged: service.keyboardLightDragChanged)
                 .controlSize(.small)
                 .accessibilityLabel(strings.keyboardLight)
         }

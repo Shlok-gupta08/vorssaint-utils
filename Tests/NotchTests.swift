@@ -1126,6 +1126,7 @@ enum NotchTests {
         NotchKeyMonitorTests.run(suite)
         NotchDownloadProgressTests.run(suite)
         NotchSliderEditingTests.run(suite)
+        LevelScrollInputTests.run(suite)
         NotchFileToolsTests.run(suite)
         NotchAudioLevelTests.run { suite.expect($0, $1) }
         calendarContracts(suite)
