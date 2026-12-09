@@ -10,7 +10,30 @@ import SwiftUI
 /// A vertical one is a fader filling from the bottom; the orientation is set
 /// outright because AppKit fixes it from the frame it first sees, which under
 /// SwiftUI is empty.
-struct NotchLevelSlider: NSViewRepresentable {
+struct NotchLevelSlider: View {
+    @Binding var value: Double
+    let label: String
+    var range: ClosedRange<Double> = 0...1
+    var tint: Color = .white
+    var vertical = false
+    /// A slimmer drawing can retain the native control's full hit area.
+    var trackThickness: CGFloat?
+    /// A value worth a tick on the track, such as unity on a fader that boosts.
+    var marker: Double?
+    var valueLabel: String?
+    var onEditingChanged: ((Bool) -> Void)?
+
+    /// Playback timelines opt out; only level controls respond to scrolling.
+    var scrollEnabled = true
+
+    var body: some View {
+        NotchLevelSliderControl(value: $value, label: label, range: range, tint: tint, vertical: vertical,
+            trackThickness: trackThickness, marker: marker, valueLabel: valueLabel, onEditingChanged: onEditingChanged)
+            .scrollAdjustableLevel(value: $value, in: range, enabled: scrollEnabled, onEditingChanged: onEditingChanged)
+    }
+}
+
+private struct NotchLevelSliderControl: NSViewRepresentable {
     @Binding var value: Double
     let label: String
     var range: ClosedRange<Double> = 0...1
@@ -68,9 +91,9 @@ struct NotchLevelSlider: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject {
-        var parent: NotchLevelSlider
+        var parent: NotchLevelSliderControl
         private var editing = NotchSliderEditing()
-        init(_ parent: NotchLevelSlider) { self.parent = parent }
+        init(_ parent: NotchLevelSliderControl) { self.parent = parent }
         func trackingChanged(_ value: Bool) {
             editing.trackingChanged(value, onEditingChanged: parent.onEditingChanged)
         }

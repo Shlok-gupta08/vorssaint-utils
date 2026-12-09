@@ -1372,6 +1372,7 @@ private struct MixerVolumeSlider: View {
                 .accessibilityValue("\(percentage)%")
 #endif
         }
+        .scrollAdjustableLevel(value: $value, in: 0...maximum)
     }
 
     private var nativeSlider: some View {
