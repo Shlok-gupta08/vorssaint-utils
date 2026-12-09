@@ -43,6 +43,7 @@ enum LevelScrollInputTests {
             checkHostedSlider(suite, vertical: vertical, enabled: true)
             checkHostedSlider(suite, vertical: vertical, enabled: false)
         }
+        checkCustomTrack(suite)
     }
     private static func checkHostedSlider(_ suite: TestSuite, vertical: Bool, enabled: Bool) {
         var value = 0.5
@@ -50,30 +51,75 @@ enum LevelScrollInputTests {
         let root = NotchLevelSlider(value: Binding(get: { value }, set: { value = $0 }), label: "Owned test level",
                                     vertical: vertical, onEditingChanged: { edits.append($0) }, scrollEnabled: enabled)
         let size = vertical ? CGSize(width: 28, height: 180) : CGSize(width: 280, height: 28)
-        let host = NSHostingView(rootView: root.frame(width: size.width, height: size.height))
-        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        let cardSize = CGSize(width: size.width + 120, height: size.height + 120)
+        let card = VStack(spacing: 12) {
+            Text("Card title").frame(height: 28)
+            root.frame(width: size.width, height: size.height)
+            Text("Description outside the slider").frame(height: 28)
+        }.frame(width: cardSize.width, height: cardSize.height)
+        let host = NSHostingView(rootView: card)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: cardSize), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0.01; window.sharingType = .none
         window.contentView = host; window.orderFrontRegardless(); host.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        func region(in view: NSView) -> LevelScrollRegion? {
-            (view as? LevelScrollRegion) ?? view.subviews.lazy.compactMap { region(in: $0) }.first
+        func control(in view: NSView) -> NSSlider? {
+            (view as? NSSlider) ?? view.subviews.lazy.compactMap { control(in: $0) }.first
         }
-        guard let region = region(in: host), let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0),
+        guard let slider = control(in: host), let cell = slider.cell as? NSSliderCell, let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0),
               let event = NSEvent(cgEvent: cg) else {
-            suite.expect(false, "hosted slider exposes its native scroll region"); window.close(); return
+            suite.expect(false, "hosted slider exposes its native control"); window.close(); return
         }
-        let point = region.convert(CGPoint(x: region.bounds.midX, y: region.bounds.midY), to: nil)
+        let track = cell.barRect(flipped: slider.isFlipped)
+        let point = slider.convert(CGPoint(x: track.midX, y: track.midY), to: nil)
         let used = LevelScrollInput.handle(event, in: window, at: point)
         suite.expect(used == enabled && value == (enabled ? 0.52 : 0.5),
                      "\(vertical ? "vertical" : "horizontal") native level binding updates only when scroll is enabled")
         suite.expect(edits == (enabled ? [true, false] : []), "a scroll change has one balanced editing lifecycle")
-        suite.expect(region.hitTest(region.bounds.origin) == nil, "scroll regions never cover native drag and click targets")
+        let after = value
+        let outside = vertical
+            ? [CGPoint(x: track.minX - 0.5, y: track.midY), CGPoint(x: track.maxX + 0.5, y: track.midY)]
+            : [CGPoint(x: track.midX, y: track.minY - 0.5), CGPoint(x: track.midX, y: track.maxY + 0.5)]
+        for local in outside {
+            suite.expect(!LevelScrollInput.handle(event, in: window, at: slider.convert(local, to: nil)) && value == after,
+                         "scrolling immediately outside the painted track never adjusts its level")
+        }
+        suite.expect(!LevelScrollInput.handle(event, in: window, at: CGPoint(x: cardSize.width / 2, y: cardSize.height - 8)) && value == after,
+                     "card titles and surrounding space never adjust a slider")
         suite.expect(!LevelScrollInput.handle(event, in: window, at: CGPoint(x: -100, y: -100)),
                      "scrolling outside the slider remains available to its containing page")
-        region.enabled = false
+        slider.isEnabled = false
         suite.expect(!LevelScrollInput.handle(event, in: window, at: point), "disabled controls leave scrolling alone")
         window.orderOut(nil)
         suite.expect(!LevelScrollInput.handle(event, in: window, at: point), "hidden windows cannot adjust a level")
         window.close()
     }
+    private static func checkCustomTrack(_ suite: TestSuite) {
+        var value = 0.5
+        let binding = Binding(get: { value }, set: { value = $0 })
+        let host = NSHostingView(rootView: VStack(spacing: 24) {
+            Text("Outside header")
+            Color.white.frame(width: 240, height: 8).scrollAdjustableLevel(value: binding)
+            Text("Outside footer")
+        }.frame(width: 400, height: 240))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 240), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0.01; window.sharingType = .none
+        window.contentView = host; window.orderFrontRegardless(); host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        func find(_ view: NSView) -> LevelScrollRegion? {
+            (view as? LevelScrollRegion) ?? view.subviews.lazy.compactMap { find($0) }.first
+        }
+        if let region = find(host), let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0), let event = NSEvent(cgEvent: cg) {
+            suite.expect(abs(region.bounds.width - 240) < 0.5 && abs(region.bounds.height - 8) < 0.5,
+                         "a custom track's scroll region matches its exact SwiftUI size, not the enclosing card")
+            let center = CGPoint(x: region.bounds.midX, y: region.bounds.midY)
+            suite.expect(LevelScrollInput.handle(event, in: window, at: region.convert(center, to: nil)) && value == 0.52,
+                         "scrolling directly over a custom track updates its binding")
+            for y in [region.bounds.minY - 1, region.bounds.maxY + 1] {
+                suite.expect(!LevelScrollInput.handle(event, in: window, at: region.convert(CGPoint(x: center.x, y: y), to: nil)) && value == 0.52,
+                             "one point outside a custom track leaves the value unchanged")
+            }
+        } else { suite.expect(false, "custom track installs its constrained region") }
+        window.close()
+    }
+
 }
